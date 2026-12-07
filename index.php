@@ -5,6 +5,7 @@
 // Banco:     GET  https://<subdominio>/banco?token=<token>            (situação do banco)
 //            GET  https://<subdominio>/banco/importar?token=<token>   (copia para o banco os eventos já guardados em arquivo)
 // WhatsApp:  GET/POST https://<subdominio>/whatsapp   (webhook da Meta; só com o bloco whatsapp no config.php)
+// Resumo:    GET  https://<subdominio>/resumo?token=<token>          (refaz painel/resumo-trinks.json na hora)
 
 declare(strict_types=1);
 require_once __DIR__ . '/lib/Config.php';
@@ -19,6 +20,24 @@ function responder(int $status, array $corpo): void
 }
 
 $cfg = Config::carregar(__DIR__);
+const ARQUIVO_RESUMO = __DIR__ . '/painel/resumo-trinks.json';
+
+/** Refaz o resumo do painel (só números, sem dados pessoais). Nunca lança erro. */
+function atualizarResumo(array $cfg, bool $forcar = false): ?array
+{
+    if (!Banco::configurado($cfg)) return null;
+    if (!$forcar && is_file(ARQUIVO_RESUMO) && time() - (int)filemtime(ARQUIVO_RESUMO) < 3600) return null;
+    try {
+        require_once __DIR__ . '/lib/Resumo.php';
+        $dados = new Armazenamento($cfg['pastaDados']);
+        $pdo = (new Banco($cfg['banco'], $dados->pasta()))->pdo();
+        $r = (new Resumo($pdo, $dados->pasta()))->gravar(ARQUIVO_RESUMO);
+        return ['ok' => true, 'geradoEm' => $r['geradoEm'], 'semanas' => count($r['semanas']), 'dias' => count($r['dias'])];
+    } catch (Throwable $e) {
+        error_log('trinks-webhook resumo: ' . $e->getMessage());
+        return ['ok' => false, 'erro' => GravadorBanco::resumirErro($e)];
+    }
+}
 $caminho = rtrim(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/', '/') ?: '/';
 $metodo = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
@@ -54,6 +73,14 @@ if (($caminho === '/banco' || $caminho === '/banco/importar') && $metodo === 'GE
     } catch (Throwable $e) {
         responder(500, ['ok' => false, 'banco' => 'erro', 'erro' => GravadorBanco::resumirErro($e)]);
     }
+    exit;
+}
+
+if ($caminho === '/resumo' && $metodo === 'GET') {
+    $token = (string)($cfg['token'] ?? '');
+    if ($token === '' || !hash_equals($token, (string)($_GET['token'] ?? ''))) { responder(401, ['erro' => 'token inválido']); exit; }
+    $r = atualizarResumo($cfg, true);
+    responder($r === null ? 200 : ($r['ok'] ? 200 : 500), $r ?? ['resumo' => 'banco não configurado no config.php']);
     exit;
 }
 
@@ -103,3 +130,7 @@ try {
     error_log('trinks-webhook: ' . $e->getMessage());
     responder(500, ['erro' => 'erro interno']);
 }
+
+// Depois de responder ao Trinks: refaz o resumo do painel, no máximo uma vez por hora.
+if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+atualizarResumo($cfg);

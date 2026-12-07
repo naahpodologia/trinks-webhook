@@ -351,6 +351,65 @@ teste('whatsapp: confere assinatura e não duplica reenvio', function () {
     igual(1, count($linhas), 'reenvio duplicou');
 });
 
+// ---- Resumo do painel (SQLite no lugar do MySQL) ----
+require_once __DIR__ . '/../lib/Resumo.php';
+function bancoResumo(): PDO {
+    $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $pdo->exec("CREATE TABLE trinks_vendas (id_transacao INTEGER PRIMARY KEY, data_fechamento TEXT, id_cliente_estabelecimento INTEGER,
+        total_recebido REAL, total_servicos REAL, total_produtos REAL, total_descontos REAL, estornada INTEGER DEFAULT 0)");
+    $pdo->exec("CREATE TABLE trinks_venda_itens (id_transacao INTEGER, ordem INTEGER, tipo TEXT, nome TEXT, quantidade REAL, total REAL)");
+    $pdo->exec("CREATE TABLE trinks_clientes (id_cliente_estabelecimento INTEGER PRIMARY KEY, data_cadastro TEXT, origem TEXT,
+        como_nos_conheceu TEXT, telefone TEXT, telefones TEXT, nome TEXT)");
+    $pdo->exec("CREATE TABLE trinks_agendamentos (id_agendamento INTEGER PRIMARY KEY, inicio TEXT, status TEXT,
+        id_cliente_estabelecimento INTEGER, ultimo_payload TEXT, excluido INTEGER DEFAULT 0)");
+    // Cliente antigo (1) e cliente novo (2, cadastrado 02/12, veio pelo anúncio)
+    $pdo->exec("INSERT INTO trinks_clientes VALUES (1,'2024-03-01 10:00:00','Balcão',NULL,'(21) 98888-1111','(21) 98888-1111','Maria Antiga'),
+        (2,'2026-12-02 09:00:00','Web','Internet','21 99999-1234','21 99999-1234','Joana Nova')");
+    $pdo->exec("INSERT INTO trinks_vendas VALUES (10,'2026-12-01 11:00:00',1,150,150,0,0,0),(11,'2026-12-03 15:00:00',2,140,130,10,0,0),
+        (12,'2026-12-03 16:00:00',1,99,99,0,0,1),(13,'2026-12-08 10:00:00',2,140,140,0,0,0)");
+    $pdo->exec("INSERT INTO trinks_venda_itens VALUES (10,1,'servico','Podologia',1,150),(11,1,'servico','Podologia',1,130),(11,2,'produto','Creme',1,10),(13,1,'servico','Podologia',1,140)");
+    $pdo->exec("INSERT INTO trinks_agendamentos VALUES (100,NULL,NULL,1,'{\"DataHoraInicioDoAgendamento\":\"2026-12-09T10:00:00\",\"PrecoDoServicoNoAgendamento\":\"140,00\"}',0),
+        (101,NULL,'Cancelado',2,'{\"DataHoraInicioDoAgendamento\":\"2026-12-09T11:00:00\"}',0),
+        (102,NULL,NULL,2,'{\"DataHoraInicioDoAgendamento\":\"2026-12-01T11:00:00\"}',0)");
+    return $pdo;
+}
+
+teste('resumo: semanas de quarta a terça e telefones', function () {
+    igual('2026-12-02', Resumo::semana('2026-12-02'));
+    igual('2026-12-02', Resumo::semana('2026-12-08'));
+    igual('2026-11-25', Resumo::semana('2026-12-01'));
+    igual(Resumo::chaveTelefone('+5521999991234'), Resumo::chaveTelefone('(21) 99999-1234'));
+    igual(Resumo::chaveTelefone('+552199991234'), Resumo::chaveTelefone('21 99999-1234'), 'com e sem o 9');
+    igual('', Resumo::chaveTelefone('1234'));
+});
+
+teste('resumo: vendas, clientes novos, contato de anúncio e agenda, sem dados pessoais', function () {
+    $dados = pastaTemp(); mkdir("$dados/whatsapp");
+    file_put_contents("$dados/whatsapp/2026-12-01.jsonl", json_encode(['telefone' => '+5521999991234', 'recebidoEm' => '2026-12-01 20:00:00-03:00', 'frasePronta' => true]) . "\n"
+        . json_encode(['telefone' => '+5521999991234', 'recebidoEm' => '2026-12-01 20:05:00-03:00', 'frasePronta' => true]) . "\n"
+        . json_encode(['telefone' => '+5521977770000', 'recebidoEm' => '2026-12-01 21:00:00-03:00', 'codigo' => 'A7K3']) . "\n");
+    $arq = "$dados/painel/resumo-trinks.json";
+    $r = (new Resumo(bancoResumo(), $dados))->gravar($arq, '2026-12-08');
+    $porDia = array_column($r['dias'], null, 'data');
+    igual(1, $porDia['2026-12-03']['vendas'], 'estorno fora');
+    igual(140.0, $porDia['2026-12-03']['recebido']);
+    igual(1, $porDia['2026-12-02']['clientesNovosCadastrados']);
+    igual(1, $porDia['2026-12-03']['clientesNovosAtendidos']);
+    igual(140.0, $porDia['2026-12-03']['recebidoClientesNovos']);
+    igual(0, $porDia['2026-12-08']['clientesNovosAtendidos'], '2ª visita não conta como nova');
+    igual(2, $porDia['2026-12-01']['contatosAnuncioWhatsApp'], 'um por telefone por dia');
+    igual(1, $porDia['2026-12-01']['contatosAnuncioViraramCliente']);
+    $sem = array_column($r['semanas'], null, 'inicio')['2026-12-02'];
+    igual('2026-12-08', $sem['fim']);
+    igual(2, $sem['vendas']); igual(280.0, $sem['recebido']); igual(1, $sem['clientesAtendidos']); igual(140.0, $sem['ticketMedio']);
+    igual(1, $sem['origemClientesNovos']['comoNosConheceu']['Internet']);
+    igual('Podologia', $sem['itensMaisVendidos'][0]['nome']);
+    igual(1, count($r['agenda']['porDia']), 'cancelado e passado fora');
+    igual(140.0, $r['agenda']['porDia'][0]['valorTabela']);
+    $txt = file_get_contents($arq);
+    foreach (['Joana', 'Maria', '99999', '98888', '77770000'] as $pessoal) verdade(!str_contains($txt, $pessoal), "dado pessoal no resumo: $pessoal");
+});
+
 // ---- HTTP de verdade (php -S) com o index.php ----
 teste('index.php: health, 404, token e evento', function () {
     $home = pastaTemp(); mkdir("$home/trinks-webhook");
@@ -374,6 +433,8 @@ teste('index.php: health, 404, token e evento', function () {
         igual(200, $s); igual('inclusao-de-cliente', $b['evento']);
         verdade(is_dir("$home/trinks-webhook/dados/eventos"), 'dados não gravados fora da pasta pública');
         igual(404, $req('GET', '/whatsapp')[0], 'whatsapp sem configuração');
+        igual(401, $req('GET', '/resumo')[0], 'resumo exige token');
+        igual(200, $req('GET', '/resumo?token=tk123')[0], 'resumo sem banco');
     } finally { proc_terminate($proc); }
 });
 

@@ -4,7 +4,7 @@ RewriteEngine On
 # Bloqueia código interno, testes, dados, configuração e arquivos ocultos
 RewriteRule ^\.well-known/ - [L]
 RewriteRule (^|/)\. - [F,L]
-RewriteRule ^(lib|tests|dados|scripts)(/|$) - [F,L]
+RewriteRule ^(lib|tests|dados|scripts|painel)(/|$) - [F,L]
 RewriteRule ^(config|config\.exemplo)\.php$ - [F,L]
 RewriteRule \.(md|json|jsonl|txt|pem)$ - [F,L]
 # Todo o resto vai para o index.php

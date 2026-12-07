@@ -106,6 +106,14 @@ O endereço `/whatsapp` recebe da Meta o aviso de mensagem recebida no WhatsApp 
 
 No app da Meta: WhatsApp > Configuração > Webhook, URL `https://<subdominio>/whatsapp`, token de verificação igual ao `verifyToken`, e assinar só o campo `messages`. Nunca usar "override" de URL nem mexer na inscrição de outro app (Retorne).
 
+## Resumo para o painel semanal
+
+As análises automáticas do Claude não conseguem abrir o banco, mas leem arquivos do site pela API da Hostinger. Por isso o receptor grava `painel/resumo-trinks.json` (bloqueado para a web pelo `.htaccess`) com **só números**: sem nome, telefone, e-mail ou CPF.
+
+- Atualiza sozinho depois de cada aviso do Trinks, no máximo uma vez por hora.
+- `GET /resumo?token=<token>` refaz na hora.
+- Traz, por dia e por semana (quarta a terça, igual à análise do Google Ads): vendas, valor recebido, serviços, produtos, descontos, clientes atendidos, clientes novos cadastrados, clientes novos atendidos (1ª venda até 30 dias depois do cadastro) e quanto pagaram, contatos de anúncio no WhatsApp e quantos viraram cliente; por semana também o ticket médio, os serviços mais vendidos e o "Como nos conheceu" dos novos. E a agenda dos próximos 14 dias (piso: só agendamentos criados ou alterados desde 27/11/2026).
+
 ## Repasse para outro sistema (ex.: Retorne)
 
 O Trinks só aceita uma URL de webhook por franquia. Se outro sistema já usa essa URL, o receptor pode ficar no meio: grava a mensagem e a repassa, **sem alterar nenhum byte**, para o outro sistema. A assinatura da AWS continua válida no destino, porque ela cobre o conteúdo da mensagem e não o endereço.
@@ -126,6 +134,7 @@ Para ligar, coloque no `config.php`:
 - Saúde: `GET https://<subdominio>/health` responde `{"ok":true}`
 - Banco: `GET https://<subdominio>/banco?token=<token>` e `/banco/importar?token=<token>` (veja acima)
 - WhatsApp (Meta): `GET/POST https://<subdominio>/whatsapp` (veja acima)
+- Resumo do painel: `GET https://<subdominio>/resumo?token=<token>` (veja acima)
 
 ## Configuração
 
@@ -134,7 +143,7 @@ Copie `config.exemplo.php` para **`/home/<usuario>/trinks-webhook/config.php`**,
 ## Testar
 
 ```bash
-php tests/rodar.php     # 33 testes, inclusive um servidor HTTP de verdade
+php tests/rodar.php     # 35 testes, inclusive um servidor HTTP de verdade
 
 # Com um MySQL de teste, roda também os 5 testes do banco:
 TRINKS_TESTE_MYSQL="localhost;banco;usuario;senha" php tests/rodar.php
