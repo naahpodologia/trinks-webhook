@@ -15,7 +15,7 @@
 // - contato de anúncio: telefone que chamou no WhatsApp com frase pronta ou código do anúncio
 //   (um por telefone por dia); "virou cliente" = telefone igual ao de um cliente cadastrado
 //   de 1 dia antes até 30 dias depois do contato.
-// - semana: de quarta a terça, igual à análise semanal do Google Ads.
+// - semana: de quinta a quarta, igual à análise semanal do Google Ads (script roda na quinta).
 
 require_once __DIR__ . '/Eventos.php';
 
@@ -117,7 +117,7 @@ final class Resumo
         foreach ($dias as &$x) foreach (['recebido', 'servicos', 'produtos', 'descontos', 'recebidoClientesNovos'] as $k) $x[$k] = round($x[$k], 2);
         unset($x);
 
-        // ---- Semanas (quarta a terça)
+        // ---- Semanas (quinta a quarta)
         $semanas = [];
         foreach ($dias as $d => $x) {
             $s = self::semana($d);
@@ -167,7 +167,7 @@ final class Resumo
             'periodo' => ['inicio' => $inicio, 'fim' => $hoje],
             'observacoes' => [
                 'O banco só tem dados desde 27/11/2026 (início do webhook). Antes disso, usar as exportações do Trinks.',
-                'Semana = quarta a terça, igual à análise do Google Ads.',
+                'Semana = quinta a quarta, igual à análise do Google Ads.',
                 'Cliente novo atendido = 1ª venda do cliente no banco até ' . self::DIAS_NOVO . ' dias depois do cadastro no Trinks.',
                 'Contato de anúncio = telefone que chamou no WhatsApp com a frase pronta ou o código do anúncio (um por telefone por dia).',
                 'Agenda = agendamentos criados ou alterados desde 27/11/2026; é um piso, não a agenda inteira.',
@@ -250,11 +250,11 @@ final class Resumo
         return substr($d, 0, 2) . substr($d, -8);
     }
 
-    /** Quarta-feira que abre a semana (quarta a terça) do dia. */
+    /** Quinta-feira que abre a semana (quinta a quarta) do dia. */
     public static function semana(string $dia): string
     {
         $d = new DateTimeImmutable($dia);
-        $volta = ((int)$d->format('N') - 3 + 7) % 7;
+        $volta = ((int)$d->format('N') - 4 + 7) % 7;
         return $d->modify("-$volta days")->format('Y-m-d');
     }
 

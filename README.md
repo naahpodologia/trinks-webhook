@@ -112,7 +112,7 @@ As análises automáticas do Claude não conseguem abrir o banco, mas leem arqui
 
 - Atualiza sozinho depois de cada aviso do Trinks, no máximo uma vez por hora.
 - `GET /resumo?token=<token>` refaz na hora.
-- Traz, por dia e por semana (quarta a terça, igual à análise do Google Ads): vendas, valor recebido, serviços, produtos, descontos, clientes atendidos, clientes novos cadastrados, clientes novos atendidos (1ª venda até 30 dias depois do cadastro) e quanto pagaram, contatos de anúncio no WhatsApp e quantos viraram cliente; por semana também o ticket médio, os serviços mais vendidos e o "Como nos conheceu" dos novos. E a agenda dos próximos 14 dias (piso: só agendamentos criados ou alterados desde 27/11/2026).
+- Traz, por dia e por semana (quinta a quarta, igual à análise do Google Ads): vendas, valor recebido, serviços, produtos, descontos, clientes atendidos, clientes novos cadastrados, clientes novos atendidos (1ª venda até 30 dias depois do cadastro) e quanto pagaram, contatos de anúncio no WhatsApp e quantos viraram cliente; por semana também o ticket médio, os serviços mais vendidos e o "Como nos conheceu" dos novos. E a agenda dos próximos 14 dias (piso: só agendamentos criados ou alterados desde 27/11/2026).
 
 ## Repasse para outro sistema (ex.: Retorne)
 

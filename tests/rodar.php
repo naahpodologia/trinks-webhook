@@ -402,10 +402,10 @@ function bancoResumo(): PDO {
     return $pdo;
 }
 
-teste('resumo: semanas de quarta a terça e telefones', function () {
-    igual('2026-12-02', Resumo::semana('2026-12-02'));
-    igual('2026-12-02', Resumo::semana('2026-12-08'));
-    igual('2026-11-25', Resumo::semana('2026-12-01'));
+teste('resumo: semanas de quinta a quarta e telefones', function () {
+    igual('2026-12-03', Resumo::semana('2026-12-03'));
+    igual('2026-12-03', Resumo::semana('2026-12-09'));
+    igual('2026-11-26', Resumo::semana('2026-12-02'));
     igual(Resumo::chaveTelefone('+5521999991234'), Resumo::chaveTelefone('(21) 99999-1234'));
     igual(Resumo::chaveTelefone('+552199991234'), Resumo::chaveTelefone('21 99999-1234'), 'com e sem o 9');
     igual('', Resumo::chaveTelefone('1234'));
@@ -427,10 +427,11 @@ teste('resumo: vendas, clientes novos, contato de anúncio e agenda, sem dados p
     igual(0, $porDia['2026-12-08']['clientesNovosAtendidos'], '2ª visita não conta como nova');
     igual(2, $porDia['2026-12-01']['contatosAnuncioWhatsApp'], 'um por telefone por dia');
     igual(1, $porDia['2026-12-01']['contatosAnuncioViraramCliente']);
-    $sem = array_column($r['semanas'], null, 'inicio')['2026-12-02'];
-    igual('2026-12-08', $sem['fim']);
+    $semanas = array_column($r['semanas'], null, 'inicio');
+    $sem = $semanas['2026-12-03'];
+    igual('2026-12-09', $sem['fim']);
     igual(2, $sem['vendas']); igual(280.0, $sem['recebido']); igual(1, $sem['clientesAtendidos']); igual(140.0, $sem['ticketMedio']);
-    igual(1, $sem['origemClientesNovos']['comoNosConheceu']['Internet']);
+    igual(1, $semanas['2026-11-26']['origemClientesNovos']['comoNosConheceu']['Internet']);
     igual('Podologia', $sem['itensMaisVendidos'][0]['nome']);
     igual(1, count($r['agenda']['porDia']), 'cancelado e passado fora');
     igual(140.0, $r['agenda']['porDia'][0]['valorTabela']);
