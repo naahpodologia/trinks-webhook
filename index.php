@@ -6,6 +6,9 @@
 //            GET  https://<subdominio>/banco/importar?token=<token>   (copia para o banco os eventos já guardados em arquivo)
 // WhatsApp:  GET/POST https://<subdominio>/whatsapp   (webhook da Meta; só com o bloco whatsapp no config.php)
 // Resumo:    GET  https://<subdominio>/resumo?token=<token>          (refaz painel/resumo-trinks.json na hora)
+// Clique:    POST https://<subdominio>/clique                        (o site grava código curto + gclid do anúncio)
+// Google Ads:GET  https://<subdominio>/conversoes.csv?chave=<chave>  (conversões off-line; também aceita usuário/senha HTTP,
+//                                                                     com a chave como senha; /conversoes devolve só contagens)
 
 declare(strict_types=1);
 require_once __DIR__ . '/lib/Config.php';
@@ -60,7 +63,9 @@ if (($caminho === '/banco' || $caminho === '/banco/importar') && $metodo === 'GE
         $g = GravadorBanco::daConfig($cfg, $dados);
         if ($caminho === '/banco/importar') {
             @set_time_limit(300);
-            responder(200, ['ok' => true, 'importados' => $g->importar(), 'pendentes' => $dados->quantidadePendentesBanco()]);
+            $importados = $g->importar();
+            $telefones = (new Banco($cfg['banco'], $dados->pasta()))->repararTelefones();
+            responder(200, ['ok' => true, 'importados' => $importados, 'telefonesCorrigidos' => $telefones, 'pendentes' => $dados->quantidadePendentesBanco()]);
         } else {
             $g->reprocessarPendentes();
             $pdo = (new Banco($cfg['banco'], $dados->pasta()))->pdo();
@@ -81,6 +86,53 @@ if ($caminho === '/resumo' && $metodo === 'GET') {
     if ($token === '' || !hash_equals($token, (string)($_GET['token'] ?? ''))) { responder(401, ['erro' => 'token inválido']); exit; }
     $r = atualizarResumo($cfg, true);
     responder($r === null ? 200 : ($r['ok'] ? 200 : 500), $r ?? ['resumo' => 'banco não configurado no config.php']);
+    exit;
+}
+
+if ($caminho === '/clique') {
+    // Vem do navegador (navigator.sendBeacon, texto simples): não precisa de CORS para gravar.
+    header('Access-Control-Allow-Origin: https://naah.com.br');
+    if ($metodo === 'OPTIONS') { http_response_code(204); exit; }
+    if ($metodo !== 'POST') { responder(405, ['erro' => 'use POST']); exit; }
+    require_once __DIR__ . '/lib/Conversoes.php';
+    try {
+        $corpo = file_get_contents('php://input', false, null, 0, 2048) ?: '';
+        $ok = Conversoes::registrarClique(new Armazenamento($cfg['pastaDados']), $corpo);
+        http_response_code($ok ? 204 : 400);
+    } catch (Throwable $e) {
+        error_log('trinks-webhook clique: ' . $e->getMessage());
+        http_response_code(500);
+    }
+    exit;
+}
+
+if (($caminho === '/conversoes' || $caminho === '/conversoes.csv') && $metodo === 'GET') {
+    $chave = (string)($cfg['conversoes']['chave'] ?? '');
+    $dada = (string)($_GET['chave'] ?? $_SERVER['PHP_AUTH_PW'] ?? '');
+    if ($chave === '') { responder(404, ['erro' => 'não encontrado']); exit; }
+    if (!hash_equals($chave, $dada)) {
+        header('WWW-Authenticate: Basic realm="conversoes"');
+        responder(401, ['erro' => 'chave inválida']);
+        exit;
+    }
+    require_once __DIR__ . '/lib/Conversoes.php';
+    try {
+        $dados = new Armazenamento($cfg['pastaDados']);
+        $pdo = Banco::configurado($cfg) ? (new Banco($cfg['banco'], $dados->pasta()))->pdo() : null;
+        $r = (new Conversoes($pdo, $dados, (string)($cfg['conversoes']['nome'] ?? Conversoes::NOME_PADRAO)))->montar();
+        if ($caminho === '/conversoes.csv') {
+            header('Content-Type: text/csv; charset=utf-8');
+            header('X-Robots-Tag: noindex');
+            header('Cache-Control: no-store');
+            echo Conversoes::csv($r['conversoes']);
+        } else {
+            $valor = array_sum(array_column($r['conversoes'], 'valor'));
+            responder(200, ['ok' => true, 'contagem' => $r['contagem'], 'conversoes' => count($r['conversoes']), 'valor' => round($valor, 2)]);
+        }
+    } catch (Throwable $e) {
+        error_log('trinks-webhook conversoes: ' . $e->getMessage());
+        responder(500, ['erro' => 'erro interno']);
+    }
     exit;
 }
 

@@ -15,6 +15,7 @@
 // Gravar duas vezes o mesmo evento não duplica nada (chaves únicas + "INSERT ... ON DUPLICATE KEY UPDATE").
 
 require_once __DIR__ . '/Eventos.php';
+require_once __DIR__ . '/Telefones.php';
 
 final class Banco
 {
@@ -200,6 +201,30 @@ final class Banco
         ];
     }
 
+    /**
+     * Corrige os telefones gravados como "Array" (até dez/2026 a lista do Trinks não era lida direito),
+     * relendo os eventos de cliente e de fechamento já guardados. Pode rodar quantas vezes quiser.
+     */
+    public function repararTelefones(): int
+    {
+        $st = $this->pdo->query("SELECT tipo_de_evento, payload FROM trinks_eventos WHERE tipo_de_evento IN (1, 3, 4) ORDER BY id");
+        $ultimo = [];
+        while ($l = $st->fetch(PDO::FETCH_ASSOC)) {
+            $p = json_decode((string)$l['payload'], true);
+            if (!is_array($p)) continue;
+            $id = self::inteiro($p['IdDoClienteNoEstabelecimento'] ?? null);
+            $tels = Telefones::extrair((int)$l['tipo_de_evento'] === 1 ? ($p['TelefoneDoCliente'] ?? null) : ($p['Telefone'] ?? null));
+            if ($id !== null && $tels) $ultimo[$id] = $tels;
+        }
+        $up = $this->pdo->prepare('UPDATE trinks_clientes SET telefone = ?, telefones = ? WHERE id_cliente_estabelecimento = ?');
+        $n = 0;
+        foreach ($ultimo as $id => $tels) {
+            $up->execute([$tels[0], mb_substr(implode(', ', $tels), 0, 255), $id]);
+            $n += $up->rowCount();
+        }
+        return $n;
+    }
+
     // ------------------------------------------------------------------ gravação
 
     /** Grava um evento (formato de Eventos::ler) em tudo que for preciso, numa única transação. */
@@ -325,8 +350,7 @@ final class Banco
     {
         $id = self::inteiro($p['IdDoClienteNoEstabelecimento'] ?? null);
         if ($id === null) return;
-        $tel = $p['Telefone'] ?? null;
-        $tels = array_values(array_filter(array_map('strval', is_array($tel) ? $tel : [$tel]), fn($t) => trim($t) !== ''));
+        $tels = Telefones::extrair($p['Telefone'] ?? null);
         $end = is_array($p['Endereco'] ?? null) ? $p['Endereco'] : [];
         $this->upsert('trinks_clientes', [
             'id_cliente_estabelecimento' => $id,

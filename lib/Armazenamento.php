@@ -2,6 +2,8 @@
 // Gravação em arquivos JSON Lines (um evento por linha).
 // <dados>/eventos/AAAA-MM-DD/<evento>.jsonl  -> eventos organizados
 // <dados>/sns/AAAA-MM-DD.jsonl               -> toda mensagem SNS recebida (auditoria)
+// <dados>/whatsapp/AAAA-MM-DD.jsonl          -> contatos de anúncio no WhatsApp (telefone, hora, código, campanha)
+// <dados>/cliques/AAAA-MM-DD.jsonl           -> código curto do site ligado ao clique do Google (gclid)
 // <dados>/vistos.txt                         -> ids já processados (o SNS pode reenviar)
 // <dados>/banco-pendentes.jsonl              -> eventos que o banco não aceitou na hora (gravados depois)
 
@@ -74,6 +76,27 @@ final class Armazenamento
         if ($id !== '' && $this->contem('whatsapp-vistos.txt', $id)) return;
         $this->anexar($this->pasta . '/whatsapp/' . $this->dia() . '.jsonl', $contato);
         if ($id !== '') file_put_contents($this->pasta . '/whatsapp-vistos.txt', $id . "\n", FILE_APPEND | LOCK_EX);
+    }
+
+    /** Clique em anúncio que abriu o WhatsApp pelo site: código curto da mensagem + identificador do clique do Google. */
+    public function salvarClique(array $clique): void
+    {
+        $this->anexar($this->pasta . '/cliques/' . $this->dia() . '.jsonl', $clique);
+    }
+
+    /** Todas as linhas de <dados>/<subpasta>/*.jsonl, em ordem de arquivo. */
+    public function lerLinhas(string $subpasta): array
+    {
+        $saida = [];
+        $arqs = glob($this->pasta . '/' . $subpasta . '/*.jsonl') ?: [];
+        sort($arqs);
+        foreach ($arqs as $arq) {
+            foreach (file($arq, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $l) {
+                $x = json_decode($l, true);
+                if (is_array($x)) $saida[] = $x;
+            }
+        }
+        return $saida;
     }
 
     public function log(string $nivel, string $msg, array $extra = []): void
