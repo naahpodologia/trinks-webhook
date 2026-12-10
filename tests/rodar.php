@@ -331,8 +331,36 @@ teste('whatsapp: guarda só contato de anúncio, sem o texto', function () {
     igual('B2C4', $c[0]['codigo']);
     igual(true, $c[0]['frasePronta']);
     igual('2026-11-27 23:40:00-03:00', $c[0]['recebidoEm']);
-    verdade(!str_contains(json_encode($c), 'micose'), 'texto da mensagem foi guardado');
+    verdade(!str_contains(json_encode($c, JSON_UNESCAPED_UNICODE), 'avaliação'), 'texto da mensagem foi guardado');
+    igual('micose', $c[0]['assunto']);
     igual([], WhatsAppMeta::contatos(avisoWhatsApp('Bom dia, meu pé está doendo')));
+});
+teste('whatsapp: campanha e assunto pela frase do site', function () {
+    $o = fn($x) => ($r = WhatsAppMeta::origem($x)) === null ? null : [$r['campanha'], $r['assunto']];
+    igual(['local', 'geral'], $o('Olá! Quero marcar uma avaliação.'));
+    igual(['local', 'unha'], $o('Olá! Quero marcar uma avaliação da minha unha.'));
+    igual(['local', 'micose'], $o('Olá! Quero marcar uma avaliação de micose.'));
+    igual(['local', 'infantil'], $o('Olá! Quero marcar uma avaliação para meu filho.'));
+    igual(['local', 'calos_pes'], $o('Olá! Quero marcar uma avaliação dos meus pés.'));
+    igual(['abc', 'geral'], $o('Olá! Quero uma avaliação.'));
+    igual(['abc', 'podologia'], $o('Olá! Quero uma avaliação de podologia.'));
+    igual(['abc', 'spa_pes'], $o('Olá! Quero uma avaliação e um spa dos pés.'));
+    igual(['abc', 'domiciliar'], $o('Olá! Quero uma avaliação em casa. Meu bairro é: Botafogo'));
+    igual(['abc', 'laranjeiras'], $o('Olá! Quero uma avaliação em Laranjeiras.'));
+    igual(['abc', 'catete'], $o('Olá! Quero uma avaliação no Catete.'));
+    igual(['abc', 'flamengo'], $o('Olá! Quero uma avaliação no Flamengo.'));
+    igual(['abc', 'perto'], $o('Olá! Quero uma avaliação aqui perto.'));
+    igual(['sem_campanha', 'unha'], $o('Olá! Quero fazer uma avaliação da minha unha.'));
+    igual(['estrangeiros', 'geral'], $o("Hello! I'd like to book an assessment."));
+    igual(['estrangeiros', 'geral'], $o('Hello! I’d like to book an assessment. Service: Naah Relax.'));
+    igual(['estrangeiros', 'geral'], $o('¡Hola! Quiero reservar una evaluación.'));
+    igual(['abc', 'outro'], $o('Olá! Quero uma avaliação pra amanhã'));
+    igual(null, $o('Olá! Vim pelo site da Naah e gostaria de agendar.'));
+    igual('Naah Relax', WhatsAppMeta::origem('Olá! Quero uma avaliação de podologia. Serviço: Naah Relax.')['servico']);
+    igual('pt', WhatsAppMeta::origem('Olá! Quero uma avaliação.')['idioma']);
+    igual('es', WhatsAppMeta::origem('¡Hola! Quiero reservar una evaluación.')['idioma']);
+    $c = WhatsAppMeta::contatos(avisoWhatsApp('Olá! Quero marcar uma avaliação de micose.'));
+    igual(['local', 'micose', null, 'pt'], [$c[0]['campanha'], $c[0]['assunto'], $c[0]['servico'], $c[0]['idioma']]);
 });
 teste('whatsapp: verificação do webhook', function () {
     $wa = new WhatsAppMeta(['verifyToken' => 'vt', 'appSecret' => 's'], new Armazenamento(pastaTemp()));

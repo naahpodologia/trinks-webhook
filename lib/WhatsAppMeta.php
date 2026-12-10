@@ -6,8 +6,10 @@
 // "mensagem recebida" que a Meta manda para os outros apps inscritos na conta (ex.: Retorne).
 //
 // Privacidade: o texto da mensagem é descartado. Só é guardado o que liga a conversa ao anúncio:
-// telefone, hora, código curto do anúncio (ex.: "(A7K3)") e se a frase pronta do site foi usada.
+// telefone, hora, código curto do anúncio (ex.: "(A7K3)") e, quando a frase pronta do site foi usada,
+// a campanha, o assunto e o serviço que a frase indica (ex.: campanha "abc", assunto "unha").
 // Mensagens sem código e sem frase pronta não são guardadas.
+// As frases vêm do site (naahpodologia/site-naah, _build/lib.py): mudou lá, mude aqui.
 //
 // Gravação: <dados>/whatsapp/AAAA-MM-DD.jsonl (um contato por linha).
 
@@ -19,7 +21,23 @@ final class WhatsAppMeta
     public const ALFABETO_CODIGO = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
     // Começos das frases prontas dos botões do site (sem acento e em minúsculas para comparar).
-    public const FRASES_PRONTAS = ['ola! quero uma avaliacao', 'ola! quero marcar uma avaliacao'];
+    public const FRASES_PRONTAS = ['ola! quero uma avaliacao', 'ola! quero marcar uma avaliacao', 'ola! quero fazer uma avaliacao'];
+
+    // Começo da frase => [campanha, idioma]. Os mais longos primeiro. Campanha = utm_campaign do sufixo de URL no Google Ads.
+    public const CAMPANHAS = [
+        'ola! quero marcar uma avaliacao' => ['local', 'pt'],        // Clique - Termos de Localização - Cidade RJ
+        'ola! quero fazer uma avaliacao' => ['sem_campanha', 'pt'],  // anúncio sem sufixo de URL
+        'ola! quero uma avaliacao' => ['abc', 'pt'],                 // ABC - Segunda a sábado
+        "hello! i'd like to book an assessment" => ['estrangeiros', 'en'],
+        'hola! quiero reservar una evaluacion' => ['estrangeiros', 'es'],
+    ];
+
+    // O que vem depois do começo da frase => assunto (página de entrada do anúncio).
+    public const ASSUNTOS = [
+        'da minha unha' => 'unha', 'de micose' => 'micose', 'para meu filho' => 'infantil', 'dos meus pes' => 'calos_pes',
+        'de podologia' => 'podologia', 'e um spa dos pes' => 'spa_pes', 'em casa' => 'domiciliar',
+        'em laranjeiras' => 'laranjeiras', 'no catete' => 'catete', 'no flamengo' => 'flamengo', 'aqui perto' => 'perto',
+    ];
 
     public function __construct(private array $cfg, private Armazenamento $dados) {}
 
@@ -67,7 +85,16 @@ final class WhatsAppMeta
             $this->dados->salvarWhatsApp($c);
             $guardados++;
         }
+        // Registro mínimo para diagnóstico: só contagens, nunca telefone nem texto.
+        $this->dados->log('info', 'whatsapp: aviso recebido', ['mensagens' => self::contarMensagens($json), 'guardados' => $guardados]);
         return [200, ['ok' => true, 'guardados' => $guardados]];
+    }
+
+    public static function contarMensagens(array $json): int
+    {
+        $n = 0;
+        foreach ($json['entry'] ?? [] as $e) foreach ($e['changes'] ?? [] as $m) $n += count((array)($m['value']['messages'] ?? []));
+        return $n;
     }
 
     /** Extrai das mensagens recebidas só os contatos que vieram de anúncio (código ou frase pronta). */
@@ -81,7 +108,8 @@ final class WhatsAppMeta
                 foreach ($valor['messages'] ?? [] as $m) {
                     $texto = (string)($m['text']['body'] ?? $m['button']['text'] ?? '');
                     $codigo = self::codigo($texto);
-                    $frase = self::frasePronta($texto);
+                    $origem = self::origem($texto);
+                    $frase = $origem !== null;
                     if ($codigo === null && !$frase) continue;
                     $saida[] = [
                         'idMensagem' => (string)($m['id'] ?? ''),
@@ -89,6 +117,10 @@ final class WhatsAppMeta
                         'recebidoEm' => self::horaBrasilia((int)($m['timestamp'] ?? 0)),
                         'codigo' => $codigo,
                         'frasePronta' => $frase,
+                        'campanha' => $origem['campanha'] ?? null,
+                        'assunto' => $origem['assunto'] ?? null,
+                        'servico' => $origem['servico'] ?? null,
+                        'idioma' => $origem['idioma'] ?? null,
                         'numeroDaClinica' => (string)($valor['metadata']['display_phone_number'] ?? ''),
                     ];
                 }
@@ -106,11 +138,35 @@ final class WhatsAppMeta
 
     public static function frasePronta(string $texto): bool
     {
+        return self::origem($texto) !== null;
+    }
+
+    /**
+     * Campanha, assunto e serviço indicados pela frase pronta, ou null se a mensagem não começa com uma.
+     * Assunto "geral" = frase sem complemento; "outro" = complemento que não está na lista (a pessoa editou a frase).
+     * @return array{campanha:string,idioma:string,assunto:string,servico:?string}|null
+     */
+    public static function origem(string $texto): ?array
+    {
+        $t = self::normalizar($texto);
+        foreach (self::CAMPANHAS as $comeco => [$campanha, $idioma]) {
+            if (!str_starts_with($t, $comeco)) continue;
+            $resto = ltrim(substr($t, strlen($comeco)));
+            $assunto = ($resto === '' || $resto[0] === '.') ? 'geral' : 'outro';
+            foreach (self::ASSUNTOS as $c => $a) if (str_starts_with($resto, $c)) { $assunto = $a; break; }
+            $servico = preg_match('/(?:Serviço|Service|Servicio):\s*([^.\n]{1,60})/u', $texto, $r) ? trim($r[1]) : null;
+            return ['campanha' => $campanha, 'idioma' => $idioma, 'assunto' => $assunto, 'servico' => $servico];
+        }
+        return null;
+    }
+
+    /** Minúsculas, sem acento, sem "¡", apóstrofo reto e espaços simples, para comparar. */
+    public static function normalizar(string $texto): string
+    {
         $t = mb_strtolower(trim($texto));
-        $t = strtr($t, ['á' => 'a', 'à' => 'a', 'ã' => 'a', 'â' => 'a', 'é' => 'e', 'ê' => 'e', 'í' => 'i', 'ó' => 'o', 'õ' => 'o', 'ô' => 'o', 'ú' => 'u', 'ç' => 'c']);
-        $t = preg_replace('/\s+/', ' ', $t);
-        foreach (self::FRASES_PRONTAS as $f) if (str_starts_with($t, $f)) return true;
-        return false;
+        $t = strtr($t, ['á' => 'a', 'à' => 'a', 'ã' => 'a', 'â' => 'a', 'é' => 'e', 'ê' => 'e', 'í' => 'i', 'ó' => 'o', 'õ' => 'o', 'ô' => 'o',
+            'ú' => 'u', 'ç' => 'c', 'ñ' => 'n', '¡' => '', '’' => "'", '‘' => "'"]);
+        return preg_replace('/\s+/', ' ', $t);
     }
 
     /** Telefone no formato E.164 (+55...), como o Google Ads pede. */
