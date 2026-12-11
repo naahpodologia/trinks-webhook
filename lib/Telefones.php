@@ -10,7 +10,7 @@ final class Telefones
         if ($v === null) return [];
         if (is_string($v) || is_int($v)) return trim((string)$v) === '' ? [] : [trim((string)$v)];
         if (!is_array($v)) return [];
-        if (array_is_list($v)) {
+        if ($v === [] || array_keys($v) === range(0, count($v) - 1)) {
             $saida = [];
             foreach ($v as $item) foreach (self::extrair($item) as $t) $saida[] = $t;
             return array_values(array_unique($saida));
