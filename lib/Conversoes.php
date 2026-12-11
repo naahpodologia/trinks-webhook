@@ -1,0 +1,162 @@
+<?php
+// Conversões off-line para o Google Ads: "quem veio do anúncio virou cliente e pagou".
+//
+// Liga três coisas pelo caminho:
+//   1. clique no anúncio  -> o site gera um código curto (ex.: A7K3) e grava aqui código + gclid  (<dados>/cliques)
+//   2. mensagem no WhatsApp com "(A7K3)" -> o receptor grava código + telefone               (<dados>/whatsapp)
+//   3. venda no Trinks de um cliente com esse telefone (o 1º pagamento acima de zero depois da mensagem)
+// e devolve um CSV no formato de importação do Google Ads: só gclid, nome da conversão, hora e valor.
+// Nada de nome, telefone ou e-mail sai daqui.
+//
+// Regras:
+// - a mensagem precisa chegar até JANELA_MENSAGEM dias depois do clique com aquele código;
+// - a venda precisa ser até JANELA_VENDA dias depois da mensagem e até 90 dias depois do clique (limite do Google);
+// - uma conversão por cliente (a primeira) e uma por clique; estornos não contam; venda de R$ 0 (avaliação) não conta.
+
+require_once __DIR__ . '/Armazenamento.php';
+require_once __DIR__ . '/Telefones.php';
+
+final class Conversoes
+{
+    public const JANELA_MENSAGEM = 7;
+    public const JANELA_VENDA = 60;
+    public const LIMITE_GOOGLE = 90;
+    public const NOME_PADRAO = 'Cliente atendida';
+
+    public function __construct(private ?PDO $pdo, private Armazenamento $dados, private string $nome = self::NOME_PADRAO) {}
+
+    /** Valida e grava o clique vindo do site. Devolve true se gravou. */
+    public static function registrarClique(Armazenamento $dados, string $corpo): bool
+    {
+        $j = json_decode($corpo, true);
+        if (!is_array($j)) return false;
+        $cod = strtoupper((string)($j['c'] ?? ''));
+        if (!preg_match('/^[' . preg_quote(self::alfabeto(), '/') . ']{4}$/', $cod)) return false;
+        $id = fn($k) => preg_match('/^[A-Za-z0-9_\-]{10,250}$/', (string)($j[$k] ?? '')) ? (string)$j[$k] : null;
+        $g = $id('g'); $gb = $id('gb'); $wb = $id('wb');
+        if ($g === null && $gb === null && $wb === null) return false;
+        $txt = fn($k, $n = 40) => mb_substr(preg_replace('/[^\w\/\-\.]/u', '', (string)($j[$k] ?? '')), 0, $n);
+        $dados->salvarClique([
+            'em' => (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:sP'),
+            'codigo' => $cod, 'gclid' => $g, 'gbraid' => $gb, 'wbraid' => $wb,
+            'campanha' => $txt('camp'), 'conteudo' => $txt('ct'), 'pagina' => $txt('p', 80),
+        ]);
+        return true;
+    }
+
+    private static function alfabeto(): string
+    {
+        require_once __DIR__ . '/WhatsAppMeta.php';
+        return WhatsAppMeta::ALFABETO_CODIGO;
+    }
+
+    /**
+     * Monta as conversões. $agora para testes.
+     * @return array{conversoes: list<array>, contagem: array}
+     */
+    public function montar(?DateTimeImmutable $agora = null): array
+    {
+        $tz = new DateTimeZone('America/Sao_Paulo');
+        $agora ??= new DateTimeImmutable('now', $tz);
+        $cont = ['cliques' => 0, 'mensagensComCodigo' => 0, 'mensagensLigadasAoClique' => 0, 'comGclid' => 0,
+                 'viraramVenda' => 0, 'foraDoPrazoDoGoogle' => 0];
+
+        // 1. Cliques por código
+        $cliques = [];
+        foreach ($this->dados->lerLinhas('cliques') as $c) {
+            $cont['cliques']++;
+            $cliques[(string)($c['codigo'] ?? '')][] = $c;
+        }
+
+        // 2. Mensagens com código -> clique mais recente com o mesmo código, até 7 dias antes
+        $contatos = [];
+        foreach ($this->dados->lerLinhas('whatsapp') as $m) {
+            $cod = (string)($m['codigo'] ?? '');
+            if ($cod === '') continue;
+            $cont['mensagensComCodigo']++;
+            $hm = self::hora((string)($m['recebidoEm'] ?? ''), $tz);
+            if (!$hm) continue;
+            $melhor = null;
+            foreach ($cliques[$cod] ?? [] as $c) {
+                $hc = self::hora((string)($c['em'] ?? ''), $tz);
+                if (!$hc || $hc > $hm->modify('+5 minutes') || $hc < $hm->modify('-' . self::JANELA_MENSAGEM . ' days')) continue;
+                if ($melhor === null || $hc > $melhor[1]) $melhor = [$c, $hc];
+            }
+            if ($melhor === null) continue;
+            $cont['mensagensLigadasAoClique']++;
+            if (empty($melhor[0]['gclid'])) continue;
+            $cont['comGclid']++;
+            $k = Telefones::chave((string)($m['telefone'] ?? ''));
+            if ($k === '') continue;
+            $contatos[] = ['chave' => $k, 'mensagem' => $hm, 'clique' => $melhor[1], 'gclid' => $melhor[0]['gclid'],
+                           'campanha' => $melhor[0]['campanha'] ?? ''];
+        }
+        if (!$contatos || $this->pdo === null) return ['conversoes' => [], 'contagem' => $cont];
+        usort($contatos, fn($a, $b) => $a['mensagem'] <=> $b['mensagem']);
+        $desde = $contatos[0]['mensagem']->modify('-2 days')->format('Y-m-d H:i:s');
+
+        // 3. Telefone -> clientes (pelos eventos guardados: cliente e fechamento de conta trazem o telefone)
+        $porTelefone = [];
+        $st = $this->pdo->prepare("SELECT tipo_de_evento, payload FROM trinks_eventos WHERE tipo_de_evento IN (1, 3, 4) AND recebido_em >= ?");
+        $st->execute([$desde]);
+        while ($l = $st->fetch(PDO::FETCH_ASSOC)) {
+            $p = json_decode((string)$l['payload'], true);
+            if (!is_array($p) || !isset($p['IdDoClienteNoEstabelecimento'])) continue;
+            $tels = Telefones::extrair((int)$l['tipo_de_evento'] === 1 ? ($p['TelefoneDoCliente'] ?? null) : ($p['Telefone'] ?? null));
+            foreach ($tels as $t) {
+                $k = Telefones::chave($t);
+                if ($k !== '') $porTelefone[$k][(int)$p['IdDoClienteNoEstabelecimento']] = true;
+            }
+        }
+
+        // 4. Vendas pagas (sem estorno, acima de zero) desde o primeiro contato
+        $vendas = [];
+        $st = $this->pdo->prepare("SELECT id_cliente_estabelecimento, data_fechamento, total_recebido FROM trinks_vendas
+            WHERE estornada = 0 AND data_fechamento >= ? AND total_recebido > 0 ORDER BY data_fechamento");
+        $st->execute([$desde]);
+        while ($v = $st->fetch(PDO::FETCH_ASSOC)) $vendas[(int)$v['id_cliente_estabelecimento']][] = $v;
+
+        // 5. Primeira venda depois da mensagem, uma por cliente e por clique
+        $saida = []; $clientesUsados = []; $gclidsUsados = [];
+        foreach ($contatos as $c) {
+            if (isset($gclidsUsados[$c['gclid']])) continue;
+            $achou = null;
+            foreach (array_keys($porTelefone[$c['chave']] ?? []) as $cli) {
+                if (isset($clientesUsados[$cli])) continue;
+                foreach ($vendas[$cli] ?? [] as $v) {
+                    $hv = self::hora((string)$v['data_fechamento'], $tz);
+                    if (!$hv || $hv < $c['mensagem'] || $hv > $c['mensagem']->modify('+' . self::JANELA_VENDA . ' days')) continue;
+                    if ($achou === null || $hv < $achou[1]) $achou = [$cli, $hv, (float)$v['total_recebido']];
+                    break;
+                }
+            }
+            if ($achou === null) continue;
+            $cont['viraramVenda']++;
+            if ($achou[1] > $c['clique']->modify('+' . self::LIMITE_GOOGLE . ' days') || $c['clique'] < $agora->modify('-' . self::LIMITE_GOOGLE . ' days')) {
+                $cont['foraDoPrazoDoGoogle']++;
+                continue;
+            }
+            $clientesUsados[$achou[0]] = true;
+            $gclidsUsados[$c['gclid']] = true;
+            $saida[] = ['gclid' => $c['gclid'], 'nome' => $this->nome, 'hora' => $achou[1]->format('Y-m-d H:i:s'),
+                        'valor' => round($achou[2], 2), 'campanha' => $c['campanha']];
+        }
+        return ['conversoes' => $saida, 'contagem' => $cont];
+    }
+
+    /** CSV no modelo de importação de conversões off-line do Google Ads (fuso de Brasília). */
+    public static function csv(array $conversoes): string
+    {
+        $l = ['Parameters:TimeZone=America/Sao_Paulo', 'Google Click ID,Conversion Name,Conversion Time,Conversion Value,Conversion Currency'];
+        foreach ($conversoes as $c) {
+            $l[] = implode(',', [$c['gclid'], '"' . str_replace('"', '', $c['nome']) . '"', $c['hora'], number_format($c['valor'], 2, '.', ''), 'BRL']);
+        }
+        return implode("\r\n", $l) . "\r\n";
+    }
+
+    private static function hora(string $s, DateTimeZone $tz): ?DateTimeImmutable
+    {
+        if (trim($s) === '') return null;
+        try { return (new DateTimeImmutable($s, $tz))->setTimezone($tz); } catch (Throwable $e) { return null; }
+    }
+}

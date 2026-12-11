@@ -36,6 +36,14 @@ return [
     //     'appSecret' => 'chave-secreta-do-app',
     // ],
 
+    // Conversões off-line para o Google Ads (/conversoes.csv). Sem este bloco, o endereço responde 404.
+    // chave: senha longa; vai no agendamento de importação do Google Ads (como senha HTTP ou ?chave=).
+    // nome: nome EXATO da ação de conversão criada no Google Ads.
+    // 'conversoes' => [
+    //     'chave' => 'troque-por-uma-senha-longa',
+    //     'nome' => 'Cliente atendida',
+    // ],
+
     // SOMENTE PARA TESTE: aceita mensagens sem assinatura. Nunca deixe true em produção.
     'aceitarSemAssinatura' => false,
 ];

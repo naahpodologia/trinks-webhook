@@ -5,7 +5,11 @@
 // Banco:     GET  https://<subdominio>/banco?token=<token>            (situação do banco)
 //            GET  https://<subdominio>/banco/importar?token=<token>   (copia para o banco os eventos já guardados em arquivo)
 // WhatsApp:  GET/POST https://<subdominio>/whatsapp   (webhook da Meta; só com o bloco whatsapp no config.php)
+//            GET  https://<subdominio>/whatsapp/situacao?chave=<chave>  (contagens do dia, sem telefones)
 // Resumo:    GET  https://<subdominio>/resumo?token=<token>          (refaz painel/resumo-trinks.json na hora)
+// Clique:    POST https://<subdominio>/clique                        (o site grava código curto + gclid do anúncio)
+// Google Ads:GET  https://<subdominio>/conversoes.csv?chave=<chave>  (conversões off-line; também aceita usuário/senha HTTP,
+//                                                                     com a chave como senha; /conversoes devolve só contagens)
 
 declare(strict_types=1);
 require_once __DIR__ . '/lib/Config.php';
@@ -21,6 +25,7 @@ function responder(int $status, array $corpo): void
 
 $cfg = Config::carregar(__DIR__);
 const ARQUIVO_RESUMO = __DIR__ . '/painel/resumo-trinks.json';
+const CONVERSOES_CHAVE_SHA256 = '4eb3cdcf898304c5a5d9a1328d1da8b0a23420e79c657d2b08a6f8df77cbbe20';
 
 /** Refaz o resumo do painel (só números, sem dados pessoais). Nunca lança erro. */
 function atualizarResumo(array $cfg, bool $forcar = false): ?array
@@ -60,7 +65,10 @@ if (($caminho === '/banco' || $caminho === '/banco/importar') && $metodo === 'GE
         $g = GravadorBanco::daConfig($cfg, $dados);
         if ($caminho === '/banco/importar') {
             @set_time_limit(300);
-            responder(200, ['ok' => true, 'importados' => $g->importar(), 'pendentes' => $dados->quantidadePendentesBanco()]);
+            $importados = $g->importar();
+            $b = new Banco($cfg['banco'], $dados->pasta());
+            $telefones = method_exists($b, 'repararTelefones') ? $b->repararTelefones() : null;
+            responder(200, ['ok' => true, 'importados' => $importados, 'telefonesCorrigidos' => $telefones, 'pendentes' => $dados->quantidadePendentesBanco()]);
         } else {
             $g->reprocessarPendentes();
             $pdo = (new Banco($cfg['banco'], $dados->pasta()))->pdo();
@@ -81,6 +89,94 @@ if ($caminho === '/resumo' && $metodo === 'GET') {
     if ($token === '' || !hash_equals($token, (string)($_GET['token'] ?? ''))) { responder(401, ['erro' => 'token inválido']); exit; }
     $r = atualizarResumo($cfg, true);
     responder($r === null ? 200 : ($r['ok'] ? 200 : 500), $r ?? ['resumo' => 'banco não configurado no config.php']);
+    exit;
+}
+
+if ($caminho === '/clique') {
+    // Vem do navegador (navigator.sendBeacon, texto simples): não precisa de CORS para gravar.
+    header('Access-Control-Allow-Origin: https://naah.com.br');
+    if ($metodo === 'OPTIONS') { http_response_code(204); exit; }
+    if ($metodo !== 'POST') { responder(405, ['erro' => 'use POST']); exit; }
+    require_once __DIR__ . '/lib/Conversoes.php';
+    try {
+        $corpo = file_get_contents('php://input', false, null, 0, 2048) ?: '';
+        $ok = Conversoes::registrarClique(new Armazenamento($cfg['pastaDados']), $corpo);
+        http_response_code($ok ? 204 : 400);
+    } catch (Throwable $e) {
+        error_log('trinks-webhook clique: ' . $e->getMessage());
+        http_response_code(500);
+    }
+    exit;
+}
+
+if (($caminho === '/conversoes' || $caminho === '/conversoes.csv') && $metodo === 'GET') {
+    // A chave fica com o dono; aqui só o sha256 dela (config.php pode trocar: 'conversoes' => ['chave' => ...]).
+    $chave = (string)($cfg['conversoes']['chave'] ?? '');
+    $hashChave = $chave !== '' ? hash('sha256', $chave) : (string)($cfg['conversoes']['chaveSha256'] ?? CONVERSOES_CHAVE_SHA256);
+    $dada = (string)($_GET['chave'] ?? $_SERVER['PHP_AUTH_PW'] ?? '');
+    if ($hashChave === '') { responder(404, ['erro' => 'não encontrado']); exit; }
+    if (!hash_equals($hashChave, hash('sha256', $dada))) {
+        header('WWW-Authenticate: Basic realm="conversoes"');
+        responder(401, ['erro' => 'chave inválida']);
+        exit;
+    }
+    require_once __DIR__ . '/lib/Conversoes.php';
+    try {
+        $dados = new Armazenamento($cfg['pastaDados']);
+        $pdo = Banco::configurado($cfg) ? (new Banco($cfg['banco'], $dados->pasta()))->pdo() : null;
+        $r = (new Conversoes($pdo, $dados, (string)($cfg['conversoes']['nome'] ?? Conversoes::NOME_PADRAO)))->montar();
+        if ($caminho === '/conversoes.csv') {
+            header('Content-Type: text/csv; charset=utf-8');
+            header('X-Robots-Tag: noindex');
+            header('Cache-Control: no-store');
+            echo Conversoes::csv($r['conversoes']);
+        } else {
+            $valor = array_sum(array_column($r['conversoes'], 'valor'));
+            responder(200, ['ok' => true, 'contagem' => $r['contagem'], 'conversoes' => count($r['conversoes']), 'valor' => round($valor, 2)]);
+        }
+    } catch (Throwable $e) {
+        error_log('trinks-webhook conversoes: ' . $e->getMessage());
+        responder(500, ['erro' => 'erro interno']);
+    }
+    exit;
+}
+
+// Situação da coleta do WhatsApp: só contagens por dia (UTC), nunca telefone nem texto.
+// GET /whatsapp/situacao?chave=<chave>  (a chave fica com o dono; aqui só o hash dela)
+if ($caminho === '/whatsapp/situacao' && $metodo === 'GET') {
+    $hashChave = 'a6497acf8a9eb44bf7257a117b9fc73ce44eaf684fc1211215b9176f711ee6b5';
+    if (!hash_equals($hashChave, hash('sha256', (string)($_GET['chave'] ?? '')))) { responder(401, ['erro' => 'chave inválida']); exit; }
+    try {
+        $pasta = (new Armazenamento($cfg['pastaDados']))->pasta();
+        $dias = [];
+        $ultimoAviso = null;
+        for ($i = 6; $i >= 0; $i--) {
+            $d = gmdate('Y-m-d', time() - $i * 86400);
+            $r = ['avisos' => 0, 'mensagens' => 0, 'guardados' => 0, 'assinaturaInvalida' => 0, 'contatosNoArquivo' => 0];
+            $log = $pasta . '/log/' . $d . '.jsonl';
+            if (is_file($log)) {
+                foreach (file($log) as $l) {
+                    $j = json_decode($l, true);
+                    if (!is_array($j)) continue;
+                    $msg = (string)($j['msg'] ?? '');
+                    if ($msg === 'whatsapp: aviso recebido') {
+                        $r['avisos']++;
+                        $r['mensagens'] += (int)($j['mensagens'] ?? 0);
+                        $r['guardados'] += (int)($j['guardados'] ?? 0);
+                        $ultimoAviso = $j['em'] ?? $ultimoAviso;
+                    } elseif ($msg === 'whatsapp: assinatura inválida') {
+                        $r['assinaturaInvalida']++;
+                    }
+                }
+            }
+            $arq = $pasta . '/whatsapp/' . $d . '.jsonl';
+            if (is_file($arq)) $r['contatosNoArquivo'] = count(array_filter(file($arq), fn($l) => trim($l) !== ''));
+            $dias[$d] = $r;
+        }
+        responder(200, ['ok' => true, 'ultimoAviso' => $ultimoAviso, 'dias' => $dias]);
+    } catch (Throwable $e) {
+        responder(500, ['ok' => false, 'erro' => 'falha ao ler']);
+    }
     exit;
 }
 

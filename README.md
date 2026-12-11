@@ -106,6 +106,23 @@ O endereço `/whatsapp` recebe da Meta o aviso de mensagem recebida no WhatsApp 
 
 No app da Meta: WhatsApp > Configuração > Webhook, URL `https://<subdominio>/whatsapp`, token de verificação igual ao `verifyToken`, e assinar só o campo `messages`. Nunca usar "override" de URL nem mexer na inscrição de outro app (Retorne).
 
+## Conversões off-line para o Google Ads
+
+Para o Google Ads saber quem do anúncio virou cliente e quanto pagou:
+
+1. Quem chega pelo anúncio (com `gclid`) e clica no WhatsApp leva um código curto na mensagem, ex.: `(A7K3)`.
+   O site manda o código e o `gclid` para `POST /clique`, que grava em `dados/cliques/`.
+2. O receptor do WhatsApp grava o telefone de quem mandou a mensagem com aquele código (`dados/whatsapp/`).
+3. `GET /conversoes.csv` junta tudo com o Trinks: a 1ª venda paga (acima de zero, sem estorno) de um cliente
+   com aquele telefone, até 60 dias depois da mensagem e 90 dias depois do clique. Uma por cliente.
+   O CSV segue o modelo do Google Ads: `Google Click ID, Conversion Name, Conversion Time, Conversion Value, Conversion Currency`.
+   Não leva nome, telefone nem e-mail.
+4. No Google Ads, a ação de conversão de importação (de cliques) com o mesmo `nome` do config busca esse endereço
+   todo dia (Fontes de dados > agendamento HTTPS, com a `chave` como senha).
+
+`GET /conversoes?chave=...` mostra só as contagens de cada etapa, para conferir.
+`/banco/importar` também corrige os telefones antigos que ficaram gravados como "Array".
+
 ## Resumo para o painel semanal
 
 As análises automáticas do Claude não conseguem abrir o banco, mas leem arquivos do site pela API da Hostinger. Por isso o receptor grava `painel/resumo-trinks.json` (bloqueado para a web pelo `.htaccess`) com **só números**: sem nome, telefone, e-mail ou CPF.
