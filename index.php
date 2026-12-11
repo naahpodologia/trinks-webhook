@@ -66,7 +66,8 @@ if (($caminho === '/banco' || $caminho === '/banco/importar') && $metodo === 'GE
         if ($caminho === '/banco/importar') {
             @set_time_limit(300);
             $importados = $g->importar();
-            $telefones = (new Banco($cfg['banco'], $dados->pasta()))->repararTelefones();
+            $b = new Banco($cfg['banco'], $dados->pasta());
+            $telefones = method_exists($b, 'repararTelefones') ? $b->repararTelefones() : null;
             responder(200, ['ok' => true, 'importados' => $importados, 'telefonesCorrigidos' => $telefones, 'pendentes' => $dados->quantidadePendentesBanco()]);
         } else {
             $g->reprocessarPendentes();
