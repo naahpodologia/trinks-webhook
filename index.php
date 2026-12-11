@@ -5,6 +5,7 @@
 // Banco:     GET  https://<subdominio>/banco?token=<token>            (situação do banco)
 //            GET  https://<subdominio>/banco/importar?token=<token>   (copia para o banco os eventos já guardados em arquivo)
 // WhatsApp:  GET/POST https://<subdominio>/whatsapp   (webhook da Meta; só com o bloco whatsapp no config.php)
+//            GET  https://<subdominio>/whatsapp/situacao?chave=<chave>  (contagens do dia, sem telefones)
 // Resumo:    GET  https://<subdominio>/resumo?token=<token>          (refaz painel/resumo-trinks.json na hora)
 // Clique:    POST https://<subdominio>/clique                        (o site grava código curto + gclid do anúncio)
 // Google Ads:GET  https://<subdominio>/conversoes.csv?chave=<chave>  (conversões off-line; também aceita usuário/senha HTTP,
@@ -24,6 +25,7 @@ function responder(int $status, array $corpo): void
 
 $cfg = Config::carregar(__DIR__);
 const ARQUIVO_RESUMO = __DIR__ . '/painel/resumo-trinks.json';
+const CONVERSOES_CHAVE_SHA256 = '4eb3cdcf898304c5a5d9a1328d1da8b0a23420e79c657d2b08a6f8df77cbbe20';
 
 /** Refaz o resumo do painel (só números, sem dados pessoais). Nunca lança erro. */
 function atualizarResumo(array $cfg, bool $forcar = false): ?array
@@ -107,10 +109,12 @@ if ($caminho === '/clique') {
 }
 
 if (($caminho === '/conversoes' || $caminho === '/conversoes.csv') && $metodo === 'GET') {
+    // A chave fica com o dono; aqui só o sha256 dela (config.php pode trocar: 'conversoes' => ['chave' => ...]).
     $chave = (string)($cfg['conversoes']['chave'] ?? '');
+    $hashChave = $chave !== '' ? hash('sha256', $chave) : (string)($cfg['conversoes']['chaveSha256'] ?? CONVERSOES_CHAVE_SHA256);
     $dada = (string)($_GET['chave'] ?? $_SERVER['PHP_AUTH_PW'] ?? '');
-    if ($chave === '') { responder(404, ['erro' => 'não encontrado']); exit; }
-    if (!hash_equals($chave, $dada)) {
+    if ($hashChave === '') { responder(404, ['erro' => 'não encontrado']); exit; }
+    if (!hash_equals($hashChave, hash('sha256', $dada))) {
         header('WWW-Authenticate: Basic realm="conversoes"');
         responder(401, ['erro' => 'chave inválida']);
         exit;
@@ -132,6 +136,45 @@ if (($caminho === '/conversoes' || $caminho === '/conversoes.csv') && $metodo ==
     } catch (Throwable $e) {
         error_log('trinks-webhook conversoes: ' . $e->getMessage());
         responder(500, ['erro' => 'erro interno']);
+    }
+    exit;
+}
+
+// Situação da coleta do WhatsApp: só contagens por dia (UTC), nunca telefone nem texto.
+// GET /whatsapp/situacao?chave=<chave>  (a chave fica com o dono; aqui só o hash dela)
+if ($caminho === '/whatsapp/situacao' && $metodo === 'GET') {
+    $hashChave = 'a6497acf8a9eb44bf7257a117b9fc73ce44eaf684fc1211215b9176f711ee6b5';
+    if (!hash_equals($hashChave, hash('sha256', (string)($_GET['chave'] ?? '')))) { responder(401, ['erro' => 'chave inválida']); exit; }
+    try {
+        $pasta = (new Armazenamento($cfg['pastaDados']))->pasta();
+        $dias = [];
+        $ultimoAviso = null;
+        for ($i = 6; $i >= 0; $i--) {
+            $d = gmdate('Y-m-d', time() - $i * 86400);
+            $r = ['avisos' => 0, 'mensagens' => 0, 'guardados' => 0, 'assinaturaInvalida' => 0, 'contatosNoArquivo' => 0];
+            $log = $pasta . '/log/' . $d . '.jsonl';
+            if (is_file($log)) {
+                foreach (file($log) as $l) {
+                    $j = json_decode($l, true);
+                    if (!is_array($j)) continue;
+                    $msg = (string)($j['msg'] ?? '');
+                    if ($msg === 'whatsapp: aviso recebido') {
+                        $r['avisos']++;
+                        $r['mensagens'] += (int)($j['mensagens'] ?? 0);
+                        $r['guardados'] += (int)($j['guardados'] ?? 0);
+                        $ultimoAviso = $j['em'] ?? $ultimoAviso;
+                    } elseif ($msg === 'whatsapp: assinatura inválida') {
+                        $r['assinaturaInvalida']++;
+                    }
+                }
+            }
+            $arq = $pasta . '/whatsapp/' . $d . '.jsonl';
+            if (is_file($arq)) $r['contatosNoArquivo'] = count(array_filter(file($arq), fn($l) => trim($l) !== ''));
+            $dias[$d] = $r;
+        }
+        responder(200, ['ok' => true, 'ultimoAviso' => $ultimoAviso, 'dias' => $dias]);
+    } catch (Throwable $e) {
+        responder(500, ['ok' => false, 'erro' => 'falha ao ler']);
     }
     exit;
 }

@@ -519,7 +519,7 @@ teste('index.php: health, 404, token e evento', function () {
         igual(404, $req('GET', '/whatsapp')[0], 'whatsapp sem configuração');
         igual(401, $req('GET', '/resumo')[0], 'resumo exige token');
         igual(200, $req('GET', '/resumo?token=tk123')[0], 'resumo sem banco');
-        igual(404, $req('GET', '/conversoes.csv?chave=x')[0], 'conversões sem configuração');
+        igual(401, $req('GET', '/conversoes.csv?chave=x')[0], 'conversões com chave errada');
         igual(400, $req('POST', '/clique', '{"c":"A7K3"}')[0], 'clique sem gclid');
         igual(204, $req('POST', '/clique', '{"c":"A7K3","g":"Cj0KCQiA_teste12345"}')[0], 'clique válido');
         verdade(is_dir("$home/trinks-webhook/dados/cliques"), 'clique não gravado');
