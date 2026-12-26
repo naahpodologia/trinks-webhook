@@ -3,14 +3,18 @@
 //
 // Liga três coisas pelo caminho:
 //   1. clique no anúncio  -> o site gera um código curto (ex.: A7K3) e grava aqui código + gclid  (<dados>/cliques)
-//   2. mensagem no WhatsApp com "(A7K3)" -> o receptor grava código + telefone               (<dados>/whatsapp)
+//   2. mensagem no WhatsApp com "(A7K3)" ou com a frase pronta do anúncio -> o receptor grava telefone (<dados>/whatsapp)
 //   3. venda no Trinks de um cliente com esse telefone (o 1º pagamento acima de zero depois da mensagem)
-// e devolve um CSV no formato de importação do Google Ads: só gclid, nome da conversão, hora e valor.
-// Nada de nome, telefone ou e-mail sai daqui.
+// e devolve um CSV no formato de importação do Google Ads.
+//   - Com código ligado a um gclid: vai o gclid (casamento exato com o clique).
+//   - Sem código (só a frase pronta do anúncio) ou sem gclid: vai o telefone do cliente,
+//     criptografado em SHA-256 (conversões otimizadas para leads). O Google procura sozinho o clique dessa pessoa.
+// Nunca sai nome, e-mail nem telefone aberto.
 //
 // Regras:
-// - a mensagem precisa chegar até JANELA_MENSAGEM dias depois do clique com aquele código;
+// - a mensagem com código precisa chegar até JANELA_MENSAGEM dias depois do clique com aquele código;
 // - a venda precisa ser até JANELA_VENDA dias depois da mensagem e até 90 dias depois do clique (limite do Google);
+//   sem clique conhecido, conta a hora da mensagem;
 // - uma conversão por cliente (a primeira) e uma por clique; estornos não contam; venda de R$ 0 (avaliação) não conta.
 
 require_once __DIR__ . '/Armazenamento.php';
@@ -59,7 +63,8 @@ final class Conversoes
         $tz = new DateTimeZone('America/Sao_Paulo');
         $agora ??= new DateTimeImmutable('now', $tz);
         $cont = ['cliques' => 0, 'mensagensComCodigo' => 0, 'mensagensLigadasAoClique' => 0, 'comGclid' => 0,
-                 'viraramVenda' => 0, 'foraDoPrazoDoGoogle' => 0];
+                 'mensagensSoFrasePronta' => 0, 'contatosPorTelefone' => 0,
+                 'viraramVenda' => 0, 'viraramVendaPorGclid' => 0, 'viraramVendaPorTelefone' => 0, 'foraDoPrazoDoGoogle' => 0];
 
         // 1. Cliques por código
         $cliques = [];
@@ -68,35 +73,47 @@ final class Conversoes
             $cliques[(string)($c['codigo'] ?? '')][] = $c;
         }
 
-        // 2. Mensagens com código -> clique mais recente com o mesmo código, até 7 dias antes
+        // 2. Mensagens de anúncio -> contato com gclid (código ligado ao clique) ou só por telefone (frase pronta)
         $contatos = [];
         foreach ($this->dados->lerLinhas('whatsapp') as $m) {
             $cod = (string)($m['codigo'] ?? '');
-            if ($cod === '') continue;
-            $cont['mensagensComCodigo']++;
+            $frase = !empty($m['frasePronta']);
+            if ($cod === '' && !$frase) continue;
             $hm = self::hora((string)($m['recebidoEm'] ?? ''), $tz);
             if (!$hm) continue;
-            $melhor = null;
-            foreach ($cliques[$cod] ?? [] as $c) {
-                $hc = self::hora((string)($c['em'] ?? ''), $tz);
-                if (!$hc || $hc > $hm->modify('+5 minutes') || $hc < $hm->modify('-' . self::JANELA_MENSAGEM . ' days')) continue;
-                if ($melhor === null || $hc > $melhor[1]) $melhor = [$c, $hc];
-            }
-            if ($melhor === null) continue;
-            $cont['mensagensLigadasAoClique']++;
-            if (empty($melhor[0]['gclid'])) continue;
-            $cont['comGclid']++;
             $k = Telefones::chave((string)($m['telefone'] ?? ''));
             if ($k === '') continue;
-            $contatos[] = ['chave' => $k, 'mensagem' => $hm, 'clique' => $melhor[1], 'gclid' => $melhor[0]['gclid'],
-                           'campanha' => $melhor[0]['campanha'] ?? ''];
+            $melhor = null;
+            if ($cod !== '') {
+                $cont['mensagensComCodigo']++;
+                foreach ($cliques[$cod] ?? [] as $c) {
+                    $hc = self::hora((string)($c['em'] ?? ''), $tz);
+                    if (!$hc || $hc > $hm->modify('+5 minutes') || $hc < $hm->modify('-' . self::JANELA_MENSAGEM . ' days')) continue;
+                    if ($melhor === null || $hc > $melhor[1]) $melhor = [$c, $hc];
+                }
+                if ($melhor !== null) $cont['mensagensLigadasAoClique']++;
+            } else {
+                $cont['mensagensSoFrasePronta']++;
+            }
+            if ($melhor !== null && !empty($melhor[0]['gclid'])) {
+                $cont['comGclid']++;
+                $contatos[] = ['chave' => $k, 'mensagem' => $hm, 'clique' => $melhor[1], 'gclid' => $melhor[0]['gclid'],
+                               'campanha' => $melhor[0]['campanha'] ?? ''];
+            } else {
+                // Sem gclid: segue pelo telefone. Sem clique conhecido, a hora da mensagem faz as vezes do clique.
+                $cont['contatosPorTelefone']++;
+                $contatos[] = ['chave' => $k, 'mensagem' => $hm, 'clique' => $melhor[1] ?? $hm, 'gclid' => null,
+                               'campanha' => $melhor[0]['campanha'] ?? ($m['campanha'] ?? '')];
+            }
         }
         if (!$contatos || $this->pdo === null) return ['conversoes' => [], 'contagem' => $cont];
-        usort($contatos, fn($a, $b) => $a['mensagem'] <=> $b['mensagem']);
+        // Ordem: mensagem mais antiga primeiro; na mesma hora, o contato com gclid antes do contato só por telefone.
+        usort($contatos, fn($a, $b) => [$a['mensagem'], $a['gclid'] === null] <=> [$b['mensagem'], $b['gclid'] === null]);
         $desde = $contatos[0]['mensagem']->modify('-2 days')->format('Y-m-d H:i:s');
 
         // 3. Telefone -> clientes (pelos eventos guardados: cliente e fechamento de conta trazem o telefone)
         $porTelefone = [];
+        $telefoneDoCliente = [];
         $st = $this->pdo->prepare("SELECT tipo_de_evento, payload FROM trinks_eventos WHERE tipo_de_evento IN (1, 3, 4) AND recebido_em >= ?");
         $st->execute([$desde]);
         while ($l = $st->fetch(PDO::FETCH_ASSOC)) {
@@ -105,7 +122,10 @@ final class Conversoes
             $tels = Telefones::extrair((int)$l['tipo_de_evento'] === 1 ? ($p['TelefoneDoCliente'] ?? null) : ($p['Telefone'] ?? null));
             foreach ($tels as $t) {
                 $k = Telefones::chave($t);
-                if ($k !== '') $porTelefone[$k][(int)$p['IdDoClienteNoEstabelecimento']] = true;
+                if ($k === '') continue;
+                $cli = (int)$p['IdDoClienteNoEstabelecimento'];
+                $porTelefone[$k][$cli] = true;
+                $telefoneDoCliente[$cli][$k] = $t;
             }
         }
 
@@ -119,7 +139,7 @@ final class Conversoes
         // 5. Primeira venda depois da mensagem, uma por cliente e por clique
         $saida = []; $clientesUsados = []; $gclidsUsados = [];
         foreach ($contatos as $c) {
-            if (isset($gclidsUsados[$c['gclid']])) continue;
+            if ($c['gclid'] !== null && isset($gclidsUsados[$c['gclid']])) continue;
             $achou = null;
             foreach (array_keys($porTelefone[$c['chave']] ?? []) as $cli) {
                 if (isset($clientesUsados[$cli])) continue;
@@ -137,19 +157,42 @@ final class Conversoes
                 continue;
             }
             $clientesUsados[$achou[0]] = true;
-            $gclidsUsados[$c['gclid']] = true;
-            $saida[] = ['gclid' => $c['gclid'], 'nome' => $this->nome, 'hora' => $achou[1]->format('Y-m-d H:i:s'),
-                        'valor' => round($achou[2], 2), 'campanha' => $c['campanha']];
+            $linha = ['gclid' => $c['gclid'], 'telefoneHash' => null, 'nome' => $this->nome,
+                      'hora' => $achou[1]->format('Y-m-d H:i:sP'), 'valor' => round($achou[2], 2), 'campanha' => $c['campanha']];
+            if ($c['gclid'] !== null) {
+                $gclidsUsados[$c['gclid']] = true;
+                $cont['viraramVendaPorGclid']++;
+            } else {
+                $e164 = self::e164($telefoneDoCliente[$achou[0]][$c['chave']] ?? '');
+                if ($e164 === '') continue;
+                $linha['telefoneHash'] = hash('sha256', $e164);
+                $cont['viraramVendaPorTelefone']++;
+            }
+            $saida[] = $linha;
         }
         return ['conversoes' => $saida, 'contagem' => $cont];
     }
 
-    /** CSV no modelo de importação de conversões off-line do Google Ads (fuso de Brasília). */
+    /**
+     * Telefone brasileiro do cadastro do Trinks no formato E.164 que o Google pede antes do SHA-256 (+5521999991234).
+     * Celular salvo sem o 9 (DDD + 8 dígitos começando com 6 a 9) ganha o 9. Vazio se não der para normalizar.
+     */
+    public static function e164(string $t): string
+    {
+        $d = preg_replace('/\D/', '', $t);
+        if (strlen($d) >= 12 && str_starts_with($d, '55')) $d = substr($d, 2);
+        if (strlen($d) === 10 && strpos('6789', $d[2]) !== false) $d = substr($d, 0, 2) . '9' . substr($d, 2);
+        if (strlen($d) !== 10 && strlen($d) !== 11) return '';
+        return '+55' . $d;
+    }
+
+    /** CSV no modelo de importação de conversões off-line do Google Ads (hora com fuso, ex. -03:00; sem a linha Parameters, que a Central de dados não lê), com gclid ou telefone. */
     public static function csv(array $conversoes): string
     {
-        $l = ['Parameters:TimeZone=America/Sao_Paulo', 'Google Click ID,Conversion Name,Conversion Time,Conversion Value,Conversion Currency'];
+        $l = ['Google Click ID,Phone Number,Conversion Name,Conversion Time,Conversion Value,Conversion Currency'];
         foreach ($conversoes as $c) {
-            $l[] = implode(',', [$c['gclid'], '"' . str_replace('"', '', $c['nome']) . '"', $c['hora'], number_format($c['valor'], 2, '.', ''), 'BRL']);
+            $l[] = implode(',', [$c['gclid'] ?? '', $c['gclid'] ? '' : ($c['telefoneHash'] ?? ''), '"' . str_replace('"', '', $c['nome']) . '"',
+                $c['hora'], number_format($c['valor'], 2, '.', ''), 'BRL']);
         }
         return implode("\r\n", $l) . "\r\n";
     }

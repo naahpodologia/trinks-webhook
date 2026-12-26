@@ -25,7 +25,7 @@ function responder(int $status, array $corpo): void
 
 $cfg = Config::carregar(__DIR__);
 const ARQUIVO_RESUMO = __DIR__ . '/painel/resumo-trinks.json';
-const CONVERSOES_CHAVE_SHA256 = '4eb3cdcf898304c5a5d9a1328d1da8b0a23420e79c657d2b08a6f8df77cbbe20';
+const CONVERSOES_CHAVE_SHA256 = '868340ffba9ebbf6afe24ab0b4294bf3951893e4338927eecd819399e4e18572';
 
 /** Refaz o resumo do painel (só números, sem dados pessoais). Nunca lança erro. */
 function atualizarResumo(array $cfg, bool $forcar = false): ?array
@@ -120,6 +120,8 @@ if (($caminho === '/conversoes' || $caminho === '/conversoes.csv') && $metodo ==
         responder(401, ['erro' => 'chave inválida']);
         exit;
     }
+    // Garante que a versão nova do Conversoes.php vale logo depois de trocada (cache de código do PHP).
+    if (function_exists('opcache_invalidate')) @opcache_invalidate(__DIR__ . '/lib/Conversoes.php', true);
     require_once __DIR__ . '/lib/Conversoes.php';
     try {
         $dados = new Armazenamento($cfg['pastaDados']);

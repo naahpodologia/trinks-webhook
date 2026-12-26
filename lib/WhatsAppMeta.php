@@ -8,10 +8,13 @@
 // Privacidade: o texto da mensagem é descartado. Só é guardado o que liga a conversa ao anúncio:
 // telefone, hora, código curto do anúncio (ex.: "(A7K3)") e, quando a frase pronta do site foi usada,
 // a campanha, o assunto e o serviço que a frase indica (ex.: campanha "abc", assunto "unha").
-// Mensagens sem código e sem frase pronta não são guardadas.
+// Mensagens sem código e sem frase pronta não entram em <dados>/whatsapp/.
 // As frases vêm do site (naahpodologia/site-naah, _build/lib.py): mudou lá, mude aqui.
 //
-// Gravação: <dados>/whatsapp/AAAA-MM-DD.jsonl (um contato por linha).
+// Gravação: <dados>/whatsapp/AAAA-MM-DD.jsonl (um contato de anúncio por linha; lido pelas conversões do Ads).
+// Desde 18/12/2026 também: <dados>/contatos/AAAA-MM-DD.jsonl, com a origem de todo contato (anúncio, site,
+// Google Meu Negócio, Instagram etc.) e uma linha para o primeiro contato de cada telefone, sem o texto.
+// Essa pasta fica à parte para não entrar nas conversões do Google Ads.
 
 require_once __DIR__ . '/Armazenamento.php';
 
@@ -30,6 +33,38 @@ final class WhatsAppMeta
         'ola! quero uma avaliacao' => ['abc', 'pt'],                 // ABC - Segunda a sábado
         "hello! i'd like to book an assessment" => ['estrangeiros', 'en'],
         'hola! quiero reservar una evaluacion' => ['estrangeiros', 'es'],
+    ];
+
+    // Começo da frase => origem, para quem NÃO veio de anúncio. Os mais longos primeiro.
+    // Site sem anúncio: frases de _build/lib.py. Os demais: links por ponto de contato (Google Meu Negócio, Instagram...).
+    public const ORIGENS = [
+        'ola! vi a naah no google maps' => 'gmn_perfil',
+        'ola! vi o post da naah no google' => 'gmn_post',
+        'ola! vim pelo site da naah pelo google maps' => 'gmn_site',
+        'ola! vim pelo instagram da naah' => 'instagram_bio',
+        'ola! vi o story da naah' => 'instagram_story',
+        'ola! vi o reels da naah' => 'instagram_reels',
+        'ola! vim pelo tiktok da naah' => 'tiktok',
+        'ola! vi o status da naah' => 'whatsapp_status',
+        'ola! recebi a mensagem da naah' => 'retorne',
+        'ola! peguei o cartao da naah' => 'cartao_loja',
+        'ola! li um texto no blog da naah' => 'site_blog',
+        'ola! vim pelo site da naah' => 'site',
+        'ola! gostaria de agendar' => 'site',
+        'ola! estou com' => 'site',
+        'ola! quero um cartao presente da naah' => 'site',
+        'hello! i found naah on the website' => 'site',
+        "hello! i'd like to book" => 'site',
+        'hello! i have an ingrown' => 'site',
+        'hello! i think i have' => 'site',
+        'hola! vi el sitio de naah' => 'site',
+        'hola! me gustaria reservar' => 'site',
+        'hola! tengo una' => 'site',
+        'hola! creo que tengo' => 'site',
+        "bonjour ! j'ai vu le site de naah" => 'site',
+        "bonjour ! j'aimerais" => 'site',
+        'hallo! ich habe die website von naah' => 'site',
+        'hallo! ich möchte' => 'site',
     ];
 
     // O que vem depois do começo da frase => assunto (página de entrada do anúncio).
@@ -85,8 +120,15 @@ final class WhatsAppMeta
             $this->dados->salvarWhatsApp($c);
             $guardados++;
         }
+        // Origem de todos os contatos, em pasta à parte. Uma falha aqui nunca derruba o aviso.
+        $contatos = 0;
+        try {
+            $contatos = $this->salvarContatos($json);
+        } catch (Throwable $e) {
+            $this->dados->log('erro', 'whatsapp: contatos não gravados', ['erro' => $e->getMessage()]);
+        }
         // Registro mínimo para diagnóstico: só contagens, nunca telefone nem texto.
-        $this->dados->log('info', 'whatsapp: aviso recebido', ['mensagens' => self::contarMensagens($json), 'guardados' => $guardados]);
+        $this->dados->log('info', 'whatsapp: aviso recebido', ['mensagens' => self::contarMensagens($json), 'guardados' => $guardados, 'contatos' => $contatos]);
         return [200, ['ok' => true, 'guardados' => $guardados]];
     }
 
@@ -127,6 +169,69 @@ final class WhatsAppMeta
             }
         }
         return $saida;
+    }
+
+    /**
+     * Origem pela frase: 'anuncio' (código ou frase de anúncio), uma das ORIGENS, ou null (sem frase conhecida).
+     */
+    public static function origemContato(string $texto): ?string
+    {
+        if (self::codigo($texto) !== null || self::origem($texto) !== null) return 'anuncio';
+        $t = self::normalizar($texto);
+        foreach (self::ORIGENS as $comeco => $origem) if (str_starts_with($t, $comeco)) return $origem;
+        return null;
+    }
+
+    /** Todas as mensagens recebidas, sem o texto: id, telefone, hora e origem (null = sem frase conhecida). */
+    public static function contatosGerais(array $json): array
+    {
+        $saida = [];
+        foreach ($json['entry'] ?? [] as $entrada) {
+            foreach ($entrada['changes'] ?? [] as $mudanca) {
+                if (($mudanca['field'] ?? '') !== 'messages') continue;
+                foreach (($mudanca['value'] ?? [])['messages'] ?? [] as $m) {
+                    $texto = (string)($m['text']['body'] ?? $m['button']['text'] ?? '');
+                    $saida[] = [
+                        'idMensagem' => (string)($m['id'] ?? ''),
+                        'telefone' => self::telefone((string)($m['from'] ?? '')),
+                        'recebidoEm' => self::horaBrasilia((int)($m['timestamp'] ?? 0)),
+                        'origem' => self::origemContato($texto),
+                    ];
+                }
+            }
+        }
+        return $saida;
+    }
+
+    /**
+     * Grava em <dados>/contatos/ uma linha por mensagem com frase conhecida e uma para o primeiro contato
+     * de cada telefone (a partir de 18/12/2026; quem já era cliente também aparece uma vez). Devolve quantas gravou.
+     */
+    private function salvarContatos(array $json): int
+    {
+        $pasta = $this->dados->pasta();
+        $arqTel = $pasta . '/contatos-telefones.txt';
+        $arqMsg = $pasta . '/contatos-mensagens.txt';
+        $tels = is_file($arqTel) ? array_flip(file($arqTel, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) : [];
+        $msgs = is_file($arqMsg) ? array_flip(file($arqMsg, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) : [];
+        $n = 0;
+        foreach (self::contatosGerais($json) as $c) {
+            $id = $c['idMensagem'];
+            if ($id !== '' && isset($msgs[$id])) continue; // a Meta pode reenviar o mesmo aviso
+            $novo = $c['telefone'] !== '' && !isset($tels[$c['telefone']]);
+            if (!$novo && $c['origem'] === null) continue;
+            $c['primeiroContato'] = $novo;
+            $dir = $pasta . '/contatos';
+            if (!is_dir($dir)) mkdir($dir, 0750, true);
+            $linha = json_encode($c, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+            if (file_put_contents($dir . '/' . substr($c['recebidoEm'], 0, 10) . '.jsonl', $linha, FILE_APPEND | LOCK_EX) === false) {
+                throw new RuntimeException('falha ao gravar contatos');
+            }
+            if ($id !== '') { file_put_contents($arqMsg, $id . "\n", FILE_APPEND | LOCK_EX); $msgs[$id] = true; }
+            if ($novo) { file_put_contents($arqTel, $c['telefone'] . "\n", FILE_APPEND | LOCK_EX); $tels[$c['telefone']] = true; }
+            $n++;
+        }
+        return $n;
     }
 
     /** Código curto entre parênteses, ex.: "Olá! Quero uma avaliação (A7K3)". */
