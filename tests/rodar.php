@@ -481,11 +481,11 @@ teste('Conversões: clique + mensagem + venda viram uma linha de CSV', function 
 
     $r = (new Conversoes($pdo, $dados))->montar(new DateTimeImmutable('2026-12-20 12:00:00', new DateTimeZone('America/Sao_Paulo')));
     igual(1, count($r['conversoes']));
-    igual('2026-12-16 17:20:00', $r['conversoes'][0]['hora']);
+    igual('2026-12-16 17:20:00-03:00', $r['conversoes'][0]['hora']);
     igual(150.0, $r['conversoes'][0]['valor']);
     igual(1, $r['contagem']['mensagensComCodigo']);
     $csv = Conversoes::csv($r['conversoes']);
-    verdade(str_contains($csv, "$gclid,\"Cliente atendida\",2026-12-16 17:20:00,150.00,BRL"), $csv);
+    verdade(str_contains($csv, "$gclid,,\"Cliente atendida\",2026-12-16 17:20:00-03:00,150.00,BRL"), $csv);
     verdade(!str_contains($csv, '9999'), 'telefone não pode ir no CSV');
 
     // depois de 90 dias do clique o Google não aceita mais
@@ -495,6 +495,51 @@ teste('Conversões: clique + mensagem + venda viram uma linha de CSV', function 
 });
 
 // ---- HTTP de verdade (php -S) com o index.php ----
+teste('Conversões: toque no site sem código na mensagem', function () {
+    $dados = new Armazenamento(pastaTemp());
+    $tz = new DateTimeZone('America/Sao_Paulo');
+    $T = "Olá! Quero marcar uma avaliação da minha unha.";
+    $g = fn($n) => "Cj0KCQiA_teste-toque_$n";
+    verdade(Conversoes::registrarClique($dados, json_encode(['g' => $g('x'), 't' => $T, 'p' => '/unha-encravada/'])));
+    verdade(!Conversoes::registrarClique($dados, json_encode(['g' => $g('x')])), 'sem código e sem frase');
+    verdade(!Conversoes::registrarClique($dados, json_encode(['g' => $g('x'), 't' => 'Oi, tudo bem?'])), 'texto que não é frase de anúncio');
+    verdade(!Conversoes::registrarClique($dados, json_encode(['t' => $T])), 'sem gclid');
+    verdade(!Conversoes::registrarClique($dados, json_encode(['g' => $g('x'), 't' => ['a']])), 'frase inválida');
+    $arq = glob($dados->pasta() . '/cliques/*.jsonl')[0];
+    $c = json_decode(trim(file_get_contents($arq)), true);
+    igual('local', $c['frase']['campanha']); igual('unha', $c['frase']['assunto']);
+    verdade(!str_contains(file_get_contents($arq), 'Quero'), 'o texto não é guardado');
+    unlink($arq);
+
+    $unha = WhatsAppMeta::origem($T); $abc = WhatsAppMeta::origem('Olá! Quero uma avaliação.');
+    $toque = fn($id, $hora, $f) => $dados->salvarClique(['em' => "2026-12-27 $hora-03:00", 'codigo' => '', 'gclid' => $id, 'frase' => $f]);
+    $n = 0;
+    $msg = function ($tel, $hora, $f) use ($dados, &$n) { $dados->salvarWhatsApp(['idMensagem' => 'm' . ++$n, 'telefone' => $tel, 'recebidoEm' => "2026-12-27 $hora-03:00", 'codigo' => null, 'frasePronta' => true] + $f); };
+    $A = '+5521999990001'; $B = '+5521999990002'; $C = '+5521999990003'; $D = '+5521999990004'; $E = '+5521999990005'; $F = '+5521999990006';
+    $toque($g(1), '10:00:00', $unha); $toque($g(1), '10:01:00', $unha); $msg($A, '10:02:00', $unha);  // A: ligado (dois toques do mesmo clique)
+    $msg($B, '10:05:00', $unha);                                                                    // B: o clique já é da A
+    $toque($g(2), '12:00:00', $abc); $toque($g(3), '12:01:00', $abc); $msg($C, '12:02:00', $abc);     // C: dois cliques possíveis
+    $toque($g(4), '14:00:00', $abc); $msg($D, '14:01:00', $unha);                                    // D: frase diferente
+    $msg($E, '15:30:00', $abc);                                                                     // E: passou de 60 minutos
+    $msg($F, '16:00:00', $unha); $toque($g(6), '18:00:00', $unha); $msg($F, '18:01:00', $unha);       // F: escreveu duas vezes, a segunda ligada
+
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->exec('CREATE TABLE trinks_eventos (tipo_de_evento INT, payload TEXT, recebido_em TEXT)');
+    $pdo->exec('CREATE TABLE trinks_vendas (id_cliente_estabelecimento INT, data_fechamento TEXT, total_recebido REAL, estornada INT)');
+    foreach ([$A, $B, $C, $D, $E, $F] as $i => $t) {
+        $pdo->prepare('INSERT INTO trinks_eventos VALUES (3, ?, ?)')->execute([json_encode(['IdDoClienteNoEstabelecimento' => $i + 1, 'Telefone' => [['DDD' => '21', 'Numero' => substr($t, 5)]]]), '2026-12-27 19:00:00']);
+        $pdo->prepare('INSERT INTO trinks_vendas VALUES (?, ?, 100, 0)')->execute([$i + 1, '2026-12-28 10:00:00']);
+    }
+    $r = (new Conversoes($pdo, $dados))->montar(new DateTimeImmutable('2026-12-29 12:00:00', $tz));
+    igual(6, count($r['conversoes']));
+    $ids = array_values(array_filter(array_column($r['conversoes'], 'gclid')));
+    sort($ids);
+    igual([$g(1), $g(6)], $ids);
+    igual(2, $r['contagem']['mensagensLigadasAoToque']);
+    igual(1, $r['contagem']['mensagensAmbiguas']);
+    igual(4, $r['contagem']['viraramVendaPorTelefone']);
+});
+
 teste('index.php: health, 404, token e evento', function () {
     $home = pastaTemp(); mkdir("$home/trinks-webhook");
     file_put_contents("$home/trinks-webhook/config.php", "<?php return ['token' => 'tk123', 'aceitarSemAssinatura' => true];");
@@ -522,6 +567,7 @@ teste('index.php: health, 404, token e evento', function () {
         igual(401, $req('GET', '/conversoes.csv?chave=x')[0], 'conversões com chave errada');
         igual(400, $req('POST', '/clique', '{"c":"A7K3"}')[0], 'clique sem gclid');
         igual(204, $req('POST', '/clique', '{"c":"A7K3","g":"Cj0KCQiA_teste12345"}')[0], 'clique válido');
+        igual(204, $req('POST', '/clique', '{"g":"Cj0KCQiA_teste12345","t":"Olá! Quero uma avaliação."}')[0], 'toque sem código');
         verdade(is_dir("$home/trinks-webhook/dados/cliques"), 'clique não gravado');
     } finally { proc_terminate($proc); }
 });

@@ -2,13 +2,17 @@
 // Conversões off-line para o Google Ads: "quem veio do anúncio virou cliente e pagou".
 //
 // Liga três coisas pelo caminho:
-//   1. clique no anúncio  -> o site gera um código curto (ex.: A7K3) e grava aqui código + gclid  (<dados>/cliques)
-//   2. mensagem no WhatsApp com "(A7K3)" ou com a frase pronta do anúncio -> o receptor grava telefone (<dados>/whatsapp)
+//   1. toque no botão do WhatsApp por quem veio do anúncio -> o site grava aqui, sem aparecer na mensagem,
+//      o gclid + a frase pronta que abriu  (<dados>/cliques)
+//   2. mensagem no WhatsApp com a frase pronta do anúncio -> o receptor grava telefone e hora (<dados>/whatsapp)
+//      (em 11/12/2026 a mensagem levava um código curto, "(A7K3)"; quem mandou com código continua valendo)
 //   3. venda no Trinks de um cliente com esse telefone (o 1º pagamento acima de zero depois da mensagem)
 // e devolve um CSV no formato de importação do Google Ads.
-//   - Com código ligado a um gclid: vai o gclid (casamento exato com o clique).
-//   - Sem código (só a frase pronta do anúncio) ou sem gclid: vai o telefone do cliente,
-//     criptografado em SHA-256 (conversões otimizadas para leads). O Google procura sozinho o clique dessa pessoa.
+//   - Mensagem ligada a um toque com gclid: vai o gclid. A ligação é feita quando a mensagem chega até
+//     JANELA_TOQUE minutos depois do toque, com a mesma campanha, assunto e idioma, e só existe UM clique possível.
+//     Se dois cliques diferentes servirem, não chuta: segue pelo telefone.
+//   - Sem gclid: vai o telefone do cliente em SHA-256. O Google só reconhece esse telefone se a pessoa também o tiver
+//     digitado em um formulário do site com a tag do Google (o site não tem formulário).
 // Nunca sai nome, e-mail nem telefone aberto.
 //
 // Regras:
@@ -23,6 +27,7 @@ require_once __DIR__ . '/Telefones.php';
 final class Conversoes
 {
     public const JANELA_MENSAGEM = 7;
+    public const JANELA_TOQUE = 60; // minutos entre o toque no botão do site e a chegada da mensagem
     public const JANELA_VENDA = 60;
     public const LIMITE_GOOGLE = 90;
     public const NOME_PADRAO = 'Cliente atendida';
@@ -35,7 +40,10 @@ final class Conversoes
         $j = json_decode($corpo, true);
         if (!is_array($j)) return false;
         $cod = strtoupper((string)($j['c'] ?? ''));
-        if (!preg_match('/^[' . preg_quote(self::alfabeto(), '/') . ']{4}$/', $cod)) return false;
+        // Sem código: precisa vir a frase pronta que o botão abriu. Só a origem dela é guardada, não o texto.
+        require_once __DIR__ . '/WhatsAppMeta.php';
+        $frase = is_string($j['t'] ?? null) ? WhatsAppMeta::origem(mb_substr($j['t'], 0, 300)) : null;
+        if ($cod === '' ? $frase === null : !preg_match('/^[' . preg_quote(self::alfabeto(), '/') . ']{4}$/', $cod)) return false;
         $id = fn($k) => preg_match('/^[A-Za-z0-9_\-]{10,250}$/', (string)($j[$k] ?? '')) ? (string)$j[$k] : null;
         $g = $id('g'); $gb = $id('gb'); $wb = $id('wb');
         if ($g === null && $gb === null && $wb === null) return false;
@@ -44,7 +52,7 @@ final class Conversoes
             'em' => (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:sP'),
             'codigo' => $cod, 'gclid' => $g, 'gbraid' => $gb, 'wbraid' => $wb,
             'campanha' => $txt('camp'), 'conteudo' => $txt('ct'), 'pagina' => $txt('p', 80),
-        ]);
+        ] + ($frase !== null ? ['frase' => $frase] : []));
         return true;
     }
 
@@ -63,14 +71,15 @@ final class Conversoes
         $tz = new DateTimeZone('America/Sao_Paulo');
         $agora ??= new DateTimeImmutable('now', $tz);
         $cont = ['cliques' => 0, 'mensagensComCodigo' => 0, 'mensagensLigadasAoClique' => 0, 'comGclid' => 0,
-                 'mensagensSoFrasePronta' => 0, 'contatosPorTelefone' => 0,
+                 'mensagensSoFrasePronta' => 0, 'mensagensLigadasAoToque' => 0, 'mensagensAmbiguas' => 0, 'contatosPorTelefone' => 0,
                  'viraramVenda' => 0, 'viraramVendaPorGclid' => 0, 'viraramVendaPorTelefone' => 0, 'foraDoPrazoDoGoogle' => 0];
 
         // 1. Cliques por código
-        $cliques = [];
+        $cliques = []; $toques = []; $donoDoToque = [];
         foreach ($this->dados->lerLinhas('cliques') as $c) {
             $cont['cliques']++;
-            $cliques[(string)($c['codigo'] ?? '')][] = $c;
+            if (($c['codigo'] ?? '') !== '') $cliques[(string)$c['codigo']][] = $c;
+            elseif (is_array($c['frase'] ?? null) && ($hc = self::hora((string)($c['em'] ?? ''), $tz))) $toques[] = [$c, $hc];
         }
 
         // 2. Mensagens de anúncio -> contato com gclid (código ligado ao clique) ou só por telefone (frase pronta)
@@ -94,6 +103,14 @@ final class Conversoes
                 if ($melhor !== null) $cont['mensagensLigadasAoClique']++;
             } else {
                 $cont['mensagensSoFrasePronta']++;
+                $possiveis = self::toquesPossiveis($toques, $donoDoToque, $m, $hm, $k);
+                if (count($possiveis) === 1) {
+                    $melhor = reset($possiveis);
+                    $donoDoToque[key($possiveis)] = $k;
+                    $cont['mensagensLigadasAoToque']++;
+                } elseif ($possiveis) {
+                    $cont['mensagensAmbiguas']++;
+                }
             }
             if ($melhor !== null && !empty($melhor[0]['gclid'])) {
                 $cont['comGclid']++;
@@ -151,6 +168,12 @@ final class Conversoes
                 }
             }
             if ($achou === null) continue;
+            // Quem escreveu mais de uma vez antes de pagar: vale o contato ligado ao clique, se houver.
+            if ($c['gclid'] === null) {
+                foreach ($contatos as $o) {
+                    if ($o['gclid'] !== null && $o['chave'] === $c['chave'] && $o['mensagem'] <= $achou[1] && !isset($gclidsUsados[$o['gclid']])) { $c = $o; break; }
+                }
+            }
             $cont['viraramVenda']++;
             if ($achou[1] > $c['clique']->modify('+' . self::LIMITE_GOOGLE . ' days') || $c['clique'] < $agora->modify('-' . self::LIMITE_GOOGLE . ' days')) {
                 $cont['foraDoPrazoDoGoogle']++;
@@ -171,6 +194,31 @@ final class Conversoes
             $saida[] = $linha;
         }
         return ['conversoes' => $saida, 'contagem' => $cont];
+    }
+
+    /**
+     * Toques no botão do site que podem ter gerado esta mensagem: mesma campanha, assunto e idioma, até JANELA_TOQUE
+     * minutos antes, ainda sem outro telefone como dono. Um por clique do Google (vale o toque mais recente).
+     * Se sobrar mais de um clique e o serviço da mensagem apontar um só, fica esse.
+     * @return array<string, array{0:array,1:DateTimeImmutable}>
+     */
+    private static function toquesPossiveis(array $toques, array $dono, array $m, DateTimeImmutable $hm, string $telefone): array
+    {
+        $saida = [];
+        foreach ($toques as [$c, $hc]) {
+            if ($hc > $hm->modify('+2 minutes') || $hc < $hm->modify('-' . self::JANELA_TOQUE . ' minutes')) continue;
+            foreach (['campanha', 'assunto', 'idioma'] as $campo) {
+                if (($c['frase'][$campo] ?? null) !== ($m[$campo] ?? null)) continue 2;
+            }
+            $id = (string)($c['gclid'] ?? $c['gbraid'] ?? $c['wbraid'] ?? '');
+            if ($id === '' || (isset($dono[$id]) && $dono[$id] !== $telefone)) continue;
+            if (!isset($saida[$id]) || $hc > $saida[$id][1]) $saida[$id] = [$c, $hc];
+        }
+        if (count($saida) > 1) {
+            $mesmo = array_filter($saida, fn($x) => ($x[0]['frase']['servico'] ?? null) === ($m['servico'] ?? null));
+            if (count($mesmo) === 1) return $mesmo;
+        }
+        return $saida;
     }
 
     /**

@@ -3,7 +3,7 @@
 // <dados>/eventos/AAAA-MM-DD/<evento>.jsonl  -> eventos organizados
 // <dados>/sns/AAAA-MM-DD.jsonl               -> toda mensagem SNS recebida (auditoria)
 // <dados>/whatsapp/AAAA-MM-DD.jsonl          -> contatos de anúncio no WhatsApp (telefone, hora, código, campanha)
-// <dados>/cliques/AAAA-MM-DD.jsonl           -> código curto do site ligado ao clique do Google (gclid)
+// <dados>/cliques/AAAA-MM-DD.jsonl           -> toque no botão do WhatsApp ligado ao clique do Google (gclid)
 // <dados>/vistos.txt                         -> ids já processados (o SNS pode reenviar)
 // <dados>/banco-pendentes.jsonl              -> eventos que o banco não aceitou na hora (gravados depois)
 
@@ -78,7 +78,7 @@ final class Armazenamento
         if ($id !== '') file_put_contents($this->pasta . '/whatsapp-vistos.txt', $id . "\n", FILE_APPEND | LOCK_EX);
     }
 
-    /** Clique em anúncio que abriu o WhatsApp pelo site: código curto da mensagem + identificador do clique do Google. */
+    /** Clique em anúncio que abriu o WhatsApp pelo site: origem da frase pronta + identificador do clique do Google. */
     public function salvarClique(array $clique): void
     {
         $this->anexar($this->pasta . '/cliques/' . $this->dia() . '.jsonl', $clique);

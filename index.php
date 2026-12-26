@@ -7,7 +7,7 @@
 // WhatsApp:  GET/POST https://<subdominio>/whatsapp   (webhook da Meta; só com o bloco whatsapp no config.php)
 //            GET  https://<subdominio>/whatsapp/situacao?chave=<chave>  (contagens do dia, sem telefones)
 // Resumo:    GET  https://<subdominio>/resumo?token=<token>          (refaz painel/resumo-trinks.json na hora)
-// Clique:    POST https://<subdominio>/clique                        (o site grava código curto + gclid do anúncio)
+// Clique:    POST https://<subdominio>/clique                        (o site grava o gclid do anúncio + a frase pronta aberta)
 // Google Ads:GET  https://<subdominio>/conversoes.csv?chave=<chave>  (conversões off-line; também aceita usuário/senha HTTP,
 //                                                                     com a chave como senha; /conversoes devolve só contagens)
 
