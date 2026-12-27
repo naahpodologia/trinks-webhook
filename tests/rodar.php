@@ -362,6 +362,18 @@ teste('whatsapp: campanha e assunto pela frase do site', function () {
     $c = WhatsAppMeta::contatos(avisoWhatsApp('Olá! Quero marcar uma avaliação de micose.'));
     igual(['local', 'micose', null, 'pt'], [$c[0]['campanha'], $c[0]['assunto'], $c[0]['servico'], $c[0]['idioma']]);
 });
+teste('whatsapp: faixa de recesso e botões próprios contam como site', function () {
+    $o = fn($x) => WhatsAppMeta::origemContato($x);
+    igual('site', $o('Olá! Vi o aviso de recesso no site e gostaria de agendar para segunda-feira, dia 28.'));
+    igual('site', $o('Hello! I saw the holiday notice on the website and would like to book for Monday, Jan 4.'));
+    igual('site', $o('¡Hola! Vi el aviso de cierre en el sitio y me gustaría reservar para el lunes 28.'));
+    igual('site', $o("Bonjour ! J'ai vu l'avis de fermeture sur le site et j'aimerais réserver pour lundi 28."));
+    igual('site', $o('Hallo! Ich habe den Hinweis auf der Website gesehen und möchte für Montag, den 28., buchen.'));
+    igual('site', $o('Olá! Moro em Laranjeiras e gostaria de agendar.'));
+    igual('site_blog', $o('Olá! Vim pelo blog da Naah e gostaria de uma avaliação gratuita.'));
+    igual('anuncio', $o("Hello! I'd like to book an assessment."));
+    igual(null, $o('Olá! Moro longe, vocês atendem hoje?'));
+});
 teste('whatsapp: verificação do webhook', function () {
     $wa = new WhatsAppMeta(['verifyToken' => 'vt', 'appSecret' => 's'], new Armazenamento(pastaTemp()));
     igual([200, '123'], $wa->verificar(['hub_mode' => 'subscribe', 'hub_verify_token' => 'vt', 'hub_challenge' => '123']));
