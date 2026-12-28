@@ -10,7 +10,8 @@
 // e devolve um CSV no formato de importação do Google Ads.
 //   - Mensagem ligada a um toque com gclid: vai o gclid. A ligação é feita quando a mensagem chega até
 //     JANELA_TOQUE minutos depois do toque, com a mesma campanha, assunto e idioma, e só existe UM clique possível.
-//     Se dois cliques diferentes servirem, não chuta: segue pelo telefone.
+//     Se dois cliques diferentes servirem, vale o único feito até TOQUE_IMEDIATO segundos antes da mensagem;
+//     se nenhum ou mais de um for tão recente, não chuta: segue pelo telefone.
 //   - Sem gclid: vai o telefone do cliente em SHA-256. O Google só reconhece esse telefone se a pessoa também o tiver
 //     digitado em um formulário do site com a tag do Google (o site não tem formulário).
 // Nunca sai nome, e-mail nem telefone aberto.
@@ -28,6 +29,7 @@ final class Conversoes
 {
     public const JANELA_MENSAGEM = 7;
     public const JANELA_TOQUE = 60; // minutos entre o toque no botão do site e a chegada da mensagem
+    public const TOQUE_IMEDIATO = 30; // segundos: desempata quando dois cliques servem (na prática a mensagem chega em 2 a 7 s)
     public const JANELA_VENDA = 60;
     public const LIMITE_GOOGLE = 90;
     public const NOME_PADRAO = 'Cliente atendida';
@@ -199,7 +201,7 @@ final class Conversoes
     /**
      * Toques no botão do site que podem ter gerado esta mensagem: mesma campanha, assunto e idioma, até JANELA_TOQUE
      * minutos antes, ainda sem outro telefone como dono. Um por clique do Google (vale o toque mais recente).
-     * Se sobrar mais de um clique e o serviço da mensagem apontar um só, fica esse.
+     * Se sobrar mais de um clique e o serviço da mensagem apontar um só, fica esse; senão, o único feito segundos antes.
      * @return array<string, array{0:array,1:DateTimeImmutable}>
      */
     private static function toquesPossiveis(array $toques, array $dono, array $m, DateTimeImmutable $hm, string $telefone): array
@@ -217,6 +219,8 @@ final class Conversoes
         if (count($saida) > 1) {
             $mesmo = array_filter($saida, fn($x) => ($x[0]['frase']['servico'] ?? null) === ($m['servico'] ?? null));
             if (count($mesmo) === 1) return $mesmo;
+            $imediato = array_filter($saida, fn($x) => $x[1] <= $hm && $x[1] >= $hm->modify('-' . self::TOQUE_IMEDIATO . ' seconds'));
+            if (count($imediato) === 1) return $imediato;
         }
         return $saida;
     }

@@ -552,6 +552,26 @@ teste('Conversões: toque no site sem código na mensagem', function () {
     igual(4, $r['contagem']['viraramVendaPorTelefone']);
 });
 
+teste('Conversões: dois cliques iguais, vale o toque feito segundos antes da mensagem', function () {
+    $f = WhatsAppMeta::origem('Olá! Quero uma avaliação.');
+    $rodar = function (array $toques, string $msg) use ($f) {
+        $dados = new Armazenamento(pastaTemp());
+        foreach ($toques as $i => $h) $dados->salvarClique(['em' => "2026-12-28 $h-03:00", 'codigo' => '', 'gclid' => "Cj0KCQiA_empate_$i", 'frase' => $f]);
+        $dados->salvarWhatsApp(['idMensagem' => 'e1', 'telefone' => '+5521999990001', 'recebidoEm' => "2026-12-28 $msg-03:00", 'codigo' => null, 'frasePronta' => true] + $f);
+        $pdo = new PDO('sqlite::memory:');
+        $pdo->exec('CREATE TABLE trinks_eventos (tipo_de_evento INT, payload TEXT, recebido_em TEXT)');
+        $pdo->exec('CREATE TABLE trinks_vendas (id_cliente_estabelecimento INT, data_fechamento TEXT, total_recebido REAL, estornada INT)');
+        $pdo->prepare('INSERT INTO trinks_eventos VALUES (3, ?, ?)')->execute([json_encode(['IdDoClienteNoEstabelecimento' => 1, 'Telefone' => [['DDD' => '21', 'Numero' => '99999-0001']]]), '2026-12-28 14:00:00']);
+        $pdo->exec("INSERT INTO trinks_vendas VALUES (1, '2026-12-28 15:00:00', 130, 0)");
+        $r = (new Conversoes($pdo, $dados))->montar(new DateTimeImmutable('2026-12-29 12:00:00', new DateTimeZone('America/Sao_Paulo')));
+        return [$r['conversoes'][0]['gclid'], $r['contagem']['mensagensAmbiguas']];
+    };
+    igual(['Cj0KCQiA_empate_1', 0], $rodar(['12:43:51', '13:17:06'], '13:17:11'), 'um antigo e um de 5 s antes');
+    igual([null, 1], $rodar(['13:16:55', '13:17:06'], '13:17:11'), 'dois recentes: não chuta');
+    igual([null, 1], $rodar(['12:43:51', '13:10:00'], '13:17:11'), 'nenhum recente: não chuta');
+    igual([null, 1], $rodar(['12:43:51', '13:17:40'], '13:17:11'), 'toque depois da mensagem não desempata');
+});
+
 teste('index.php: health, 404, token e evento', function () {
     $home = pastaTemp(); mkdir("$home/trinks-webhook");
     file_put_contents("$home/trinks-webhook/config.php", "<?php return ['token' => 'tk123', 'aceitarSemAssinatura' => true];");

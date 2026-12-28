@@ -113,7 +113,7 @@ Para o Google Ads saber quem do anúncio virou cliente e quanto pagou:
 1. Quem chega pelo anúncio (com `gclid`) e toca no botão do WhatsApp: o site manda, sem aparecer na mensagem, o `gclid` e a
    frase pronta para `POST /clique`, que grava em `dados/cliques/` o `gclid` e a origem da frase (não o texto).
 2. O receptor do WhatsApp grava o telefone de quem mandou a frase pronta (`dados/whatsapp/`). As duas pontas são ligadas quando a
-   mensagem chega até 60 minutos depois do toque, com a mesma campanha, assunto e idioma. Dois cliques possíveis: não liga nenhum.
+   mensagem chega até 60 minutos depois do toque, com a mesma campanha, assunto e idioma. Dois cliques possíveis: vale o único feito até 30 segundos antes da mensagem; se não houver um só, não liga nenhum.
 3. `GET /conversoes.csv` junta tudo com o Trinks: a 1ª venda paga (acima de zero, sem estorno) de um cliente
    com aquele telefone, até 60 dias depois da mensagem e 90 dias depois do clique. Uma por cliente.
    O CSV segue o modelo do Google Ads: `Google Click ID, Conversion Name, Conversion Time, Conversion Value, Conversion Currency`.
